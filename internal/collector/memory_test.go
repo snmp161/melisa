@@ -4,8 +4,11 @@ import (
 	"context"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/snmp161/melisa/internal/model"
 )
@@ -23,7 +26,9 @@ func newTestMemoryCollector() *MemoryCollector {
 func TestParseMeminfo(t *testing.T) {
 	mc := newTestMemoryCollector()
 	data := &model.MemoryData{}
-	mc.parseMeminfo(data)
+	if err := mc.parseMeminfo(data); err != nil {
+		t.Fatalf("parseMeminfo: %v", err)
+	}
 
 	tests := []struct {
 		name string
@@ -76,7 +81,9 @@ func TestParseMeminfoMalformedAndOutOfRange(t *testing.T) {
 	}
 
 	data := &model.MemoryData{}
-	NewMemoryCollector(root, testSysRoot).parseMeminfo(data)
+	if err := NewMemoryCollector(root, testSysRoot).parseMeminfo(data); err != nil {
+		t.Fatalf("parseMeminfo: %v", err)
+	}
 
 	tests := []struct {
 		name string
@@ -104,14 +111,48 @@ func TestParseMeminfoMalformedAndOutOfRange(t *testing.T) {
 func TestParseMeminfoMissingFile(t *testing.T) {
 	mc := NewMemoryCollector("/nonexistent/proc", testSysRoot)
 	data := &model.MemoryData{}
-	mc.parseMeminfo(data)
-
-	// All fields should remain zero when file is missing.
-	if data.TotalBytes != 0 {
-		t.Errorf("TotalBytes = %d, want 0 for missing file", data.TotalBytes)
+	if err := mc.parseMeminfo(data); err == nil {
+		t.Fatal("parseMeminfo: want error for missing file, got nil")
 	}
-	if data.FreeBytes != 0 {
-		t.Errorf("FreeBytes = %d, want 0 for missing file", data.FreeBytes)
+}
+
+func TestParseMeminfoInvalidSource(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		isDir   bool // create meminfo as a directory, so reading it fails
+	}{
+		{name: "unreadable (directory in place of file)", isDir: true},
+		{name: "empty file", content: ""},
+		{name: "truncated before MemTotal", content: "MemFree:  1024 kB\n"},
+		{name: "malformed MemTotal", content: "MemTotal:  lots kB\nMemFree:  1024 kB\n"},
+		{name: "zero MemTotal", content: "MemTotal:  0 kB\nMemFree:  0 kB\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "meminfo")
+			var err error
+			if tt.isDir {
+				err = os.Mkdir(path, 0o755)
+			} else {
+				err = os.WriteFile(path, []byte(tt.content), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := NewMemoryCollector(root, testSysRoot).parseMeminfo(&model.MemoryData{}); err == nil {
+				t.Error("parseMeminfo: want error, got nil")
+			}
+		})
+	}
+}
+
+func TestMemoryCollectMissingMeminfo(t *testing.T) {
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+	result, err := NewMemoryCollector(t.TempDir(), testSysRoot).Collect(context.Background(), cfg)
+	if err == nil {
+		t.Fatalf("Collect: want error without /proc/meminfo, got result %+v", result)
 	}
 }
 
@@ -440,19 +481,46 @@ func TestComputeReclaimRatesNilSafe(t *testing.T) {
 
 // ---------- GPU/PCIe Collector ----------
 
+// notFoundRunner fails every command the way os/exec does for a missing binary.
+type notFoundRunner struct{}
+
+func (notFoundRunner) Run(_ context.Context, name string, _ ...string) ([]byte, error) {
+	return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+}
+
 func TestGPUCollectorNoGPU(t *testing.T) {
-	mock := &mockCommandRunner{
-		outputs: map[string][]byte{},
-		errors:  map[string]error{},
-	}
-	c := &GPUCollector{sysRoot: "/nonexistent", cmdRun: mock}
+	c := &GPUCollector{sysRoot: "/nonexistent", cmdRun: notFoundRunner{}}
 	result, err := c.Collect(context.Background(), CollectConfig{})
-	// No GPU, no NIC → returns nil
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if result != nil {
-		t.Errorf("expected nil result when no GPU/NIC detected, got %v", result)
+	// No nvidia-smi and no NIC: the collector still reports an empty
+	// topology instead of disappearing from the report.
+	if result == nil {
+		t.Fatal("expected a result when no GPU/NIC is detected, got nil")
+	}
+	topo, ok := result.Data.(*model.PCIeTopology)
+	if !ok {
+		t.Fatalf("data is not *PCIeTopology: %T", result.Data)
+	}
+	if len(topo.GPUs) != 0 || len(topo.NICNUMAMap) != 0 || len(topo.CrossNUMAPairs) != 0 {
+		t.Errorf("expected empty topology, got %+v", topo)
+	}
+	if len(result.Errors) != 0 {
+		t.Errorf("a missing nvidia-smi is not an error, got %v", result.Errors)
+	}
+}
+
+func TestGPUCollectorNvidiaSmiFails(t *testing.T) {
+	// nvidia-smi is installed but fails, for example on a driver problem.
+	mock := &mockCommandRunner{outputs: map[string][]byte{}, errors: map[string]error{}}
+	c := &GPUCollector{sysRoot: "/nonexistent", cmdRun: mock}
+	result, err := c.Collect(context.Background(), CollectConfig{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result == nil || len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "nvidia-smi") {
+		t.Fatalf("expected one nvidia-smi error in the result, got %+v", result)
 	}
 }
 

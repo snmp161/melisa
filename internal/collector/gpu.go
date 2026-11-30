@@ -5,7 +5,10 @@ package collector
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -36,8 +39,14 @@ func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 		NICNUMAMap: make(map[string]int),
 	}
 
+	var resultErrors []string
+
 	// Detect NVIDIA GPUs via nvidia-smi
-	topo.GPUs = c.detectNvidiaGPUs(ctx)
+	gpus, err := c.detectNvidiaGPUs(ctx)
+	if err != nil {
+		resultErrors = append(resultErrors, err.Error())
+	}
+	topo.GPUs = gpus
 
 	// Build NIC → NUMA node map from sysfs
 	c.buildNICNUMAMap(topo)
@@ -45,11 +54,8 @@ func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 	// Find GPU-NIC cross-NUMA pairs
 	c.findCrossNUMAPairs(topo)
 
-	// Skip if nothing detected
-	if len(topo.GPUs) == 0 && len(topo.NICNUMAMap) == 0 {
-		return nil, nil
-	}
-
+	// An empty topology is a result too: no NVIDIA GPU and no NIC with
+	// NUMA affinity was found.
 	return &model.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
@@ -57,19 +63,25 @@ func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 		StartTime: start,
 		EndTime:   time.Now(),
 		Data:      topo,
+		Errors:    resultErrors,
 	}, nil
 }
 
-// detectNvidiaGPUs queries nvidia-smi for GPU information.
-func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) []model.GPUDevice {
+// detectNvidiaGPUs queries nvidia-smi for GPU information. A missing
+// nvidia-smi means there is no NVIDIA GPU to query and is not an error; a
+// failing or hanging nvidia-smi is, since it often points to a driver problem.
+func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]model.GPUDevice, error) {
 	// Dedicated 5s timeout — nvidia-smi can hang on driver issues
 	nvsmiCtx, nvsmiCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer nvsmiCancel()
 	out, err := c.cmdRun.Run(nvsmiCtx, "nvidia-smi",
 		"--query-gpu=index,name,driver_version,pci.bus_id,memory.total,memory.used,utilization.gpu,utilization.memory,temperature.gpu,power.draw",
 		"--format=csv,noheader,nounits")
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil // nvidia-smi not available
+		return nil, fmt.Errorf("nvidia-smi: %w", err)
 	}
 
 	var gpus []model.GPUDevice
@@ -110,7 +122,7 @@ func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) []model.GPUDevice {
 
 		gpus = append(gpus, gpu)
 	}
-	return gpus
+	return gpus, nil
 }
 
 // buildNICNUMAMap maps each physical NIC to its NUMA node.

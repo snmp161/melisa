@@ -4,6 +4,7 @@ package collector
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,6 +42,11 @@ func (c *ContainerCollector) Collect(ctx context.Context, cfg CollectConfig) (*m
 
 	// Read cgroup path for PID 1 (or use target cgroup)
 	if len(cfg.TargetCgroups) > 0 {
+		// A requested cgroup is the collector's primary source: report it
+		// as missing instead of reporting zero usage.
+		if err := c.checkTargetCgroup(data.CgroupVersion, cfg.TargetCgroups[0]); err != nil {
+			return nil, err
+		}
 		data.CgroupPath = cfg.TargetCgroups[0]
 	} else {
 		data.CgroupPath = c.readCgroupPath()
@@ -249,6 +255,27 @@ func (c *ContainerCollector) collectCgroupV1MetricsFromPath(data *model.Containe
 	data.MemoryLimit, _ = strconv.ParseInt(memLimit, 10, 64)
 	memUsage := c.readCgroupFile(memDir, "memory.usage_in_bytes")
 	data.MemoryUsage, _ = strconv.ParseInt(memUsage, 10, 64)
+}
+
+// checkTargetCgroup returns an error when the requested cgroup does not exist
+// in the hierarchies the metrics are read from.
+func (c *ContainerCollector) checkTargetCgroup(version int, target string) error {
+	base := filepath.Join(c.sysRoot, "fs", "cgroup")
+	var dirs []string
+	switch version {
+	case 2:
+		dirs = []string{filepath.Join(base, target)}
+	case 1:
+		dirs = []string{filepath.Join(base, "cpu", target), filepath.Join(base, "memory", target)}
+	default:
+		return fmt.Errorf("target cgroup %s: no cgroup filesystem under %s", target, base)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); err != nil {
+			return fmt.Errorf("target cgroup %s: %w", target, err)
+		}
+	}
+	return nil
 }
 
 func (c *ContainerCollector) readCgroupFile(base, name string) string {

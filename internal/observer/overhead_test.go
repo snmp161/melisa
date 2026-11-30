@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"math"
 	"testing"
 )
 
@@ -106,6 +107,19 @@ func TestTicksToMs(t *testing.T) {
 	}
 	if got := ticksToMs(1); got != 10 {
 		t.Errorf("ticksToMs(1) = %d, want 10", got)
+	}
+	if got := ticksToMs(math.MaxUint64); got != math.MaxInt64 {
+		t.Errorf("ticksToMs(MaxUint64) = %d, want saturation at MaxInt64", got)
+	}
+}
+
+func TestTickIncrease(t *testing.T) {
+	if got := tickIncrease(100, 250); got != 150 {
+		t.Errorf("tickIncrease(100, 250) = %d, want 150", got)
+	}
+	// readProcSnapshot returns zeros for a process that exited.
+	if got := tickIncrease(100, 0); got != 0 {
+		t.Errorf("tickIncrease(100, 0) = %d, want 0", got)
 	}
 }
 

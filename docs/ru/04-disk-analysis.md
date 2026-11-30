@@ -8,7 +8,7 @@
 
 | Функция | Что делает | Источник |
 |---------|-----------|---------|
-| `readDiskStats()` | Парсит счётчики I/O по устройствам (14+ полей) | `/proc/diskstats` |
+| `readDiskStats()` | Парсит счётчики I/O по устройствам (14+ полей); ошибка, если файл не читается | `/proc/diskstats` |
 | `diskDelta()` | Считает приросты за интервал с учётом сброса и переполнения счётчиков | Два замера `/proc/diskstats` |
 | `readScheduler()` | Читает активный планировщик I/O | `/sys/block/DEV/queue/scheduler` |
 | `readQueueDepth()` | Максимальная глубина очереди I/O | `/sys/block/DEV/queue/nr_requests` |

@@ -2,6 +2,7 @@ package observer
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -74,8 +75,8 @@ func (t *PIDTracker) SnapshotAfter() OverheadSummary {
 
 	// Self process delta
 	selfNow := readProcSnapshot(t.selfPID)
-	summary.CPUUserMs = ticksToMs(selfNow.utime - before.self.utime)
-	summary.CPUSystemMs = ticksToMs(selfNow.stime - before.self.stime)
+	summary.CPUUserMs = ticksToMs(tickIncrease(before.self.utime, selfNow.utime))
+	summary.CPUSystemMs = ticksToMs(tickIncrease(before.self.stime, selfNow.stime))
 	summary.MemoryRSSBytes = selfNow.rss * 4096
 	summary.ContextSwitches = (selfNow.voluntaryCtxSw - before.self.voluntaryCtxSw) +
 		(selfNow.nonvolCtxSw - before.self.nonvolCtxSw)
@@ -90,8 +91,8 @@ func (t *PIDTracker) SnapshotAfter() OverheadSummary {
 			// Child started after SnapshotBefore — use its full values
 			beforeChild = procSnapshot{}
 		}
-		summary.CPUUserMs += ticksToMs(childNow.utime - beforeChild.utime)
-		summary.CPUSystemMs += ticksToMs(childNow.stime - beforeChild.stime)
+		summary.CPUUserMs += ticksToMs(tickIncrease(beforeChild.utime, childNow.utime))
+		summary.CPUSystemMs += ticksToMs(tickIncrease(beforeChild.stime, childNow.stime))
 		summary.MemoryRSSBytes += childNow.rss * 4096
 		summary.ContextSwitches += (childNow.voluntaryCtxSw - beforeChild.voluntaryCtxSw) +
 			(childNow.nonvolCtxSw - beforeChild.nonvolCtxSw)
@@ -102,8 +103,21 @@ func (t *PIDTracker) SnapshotAfter() OverheadSummary {
 	return summary
 }
 
-// ticksToMs converts clock ticks (typically 100 Hz) to milliseconds.
+// tickIncrease returns after-before for a clock-tick counter, or zero when it
+// decreased: readProcSnapshot returns zero values for a process that exited.
+func tickIncrease(before, after uint64) uint64 {
+	if after < before {
+		return 0
+	}
+	return after - before
+}
+
+// ticksToMs converts clock ticks (typically 100 Hz) to milliseconds,
+// saturating at math.MaxInt64.
 func ticksToMs(ticks uint64) int64 {
+	if ticks > math.MaxInt64/10 {
+		return math.MaxInt64
+	}
 	// SC_CLK_TCK is 100 on virtually all Linux systems
 	return int64(ticks) * 10
 }

@@ -211,3 +211,43 @@ func TestGenerateRecommendations(t *testing.T) {
 		}
 	}
 }
+
+// TestFailedCollectorsAreSkipped verifies that results of collectors whose
+// primary source failed (errors, no data) produce no USE metrics, anomalies,
+// or recommendations instead of values derived from zeros.
+func TestFailedCollectorsAreSkipped(t *testing.T) {
+	failed := func(collector, category string) []Result {
+		return []Result{{
+			Collector: collector,
+			Category:  category,
+			Tier:      1,
+			Errors:    []string{"open /proc/source: no such file or directory"},
+		}}
+	}
+	report := &Report{
+		Categories: map[string][]Result{
+			"cpu":       failed("cpu_utilization", "cpu"),
+			"memory":    failed("memory_info", "memory"),
+			"disk":      failed("disk_stats", "disk"),
+			"network":   failed("network_stats", "network"),
+			"process":   failed("process_info", "process"),
+			"container": failed("container_info", "container"),
+			"system":    failed("gpu_pcie", "system"),
+		},
+	}
+
+	resources := ComputeUSEMetrics(report)
+	if len(resources) != 0 {
+		t.Errorf("ComputeUSEMetrics = %v, want no resources", resources)
+	}
+	anomalies := DetectAnomalies(report)
+	if len(anomalies) != 0 {
+		t.Errorf("DetectAnomalies = %v, want none", anomalies)
+	}
+	if recs := GenerateRecommendations(report); len(recs) != 0 {
+		t.Errorf("GenerateRecommendations = %v, want none", recs)
+	}
+	if score := ComputeHealthScore(resources, anomalies); score != 100 {
+		t.Errorf("ComputeHealthScore = %d, want 100 (no deductions without data)", score)
+	}
+}

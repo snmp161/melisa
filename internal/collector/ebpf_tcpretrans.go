@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -130,8 +131,10 @@ func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConf
 		// per-event bytes.NewReader allocation.
 		d := record.RawSample
 		pid := binary.LittleEndian.Uint32(d[0:4])
-		saddr := binary.LittleEndian.Uint32(d[4:8])
-		daddr := binary.LittleEndian.Uint32(d[8:12])
+		// saddr and daddr are IPv4 addresses in network byte order: the
+		// bytes are the octets.
+		saddr := netip.AddrFrom4([4]byte(d[4:8]))
+		daddr := netip.AddrFrom4([4]byte(d[8:12]))
 		lport := binary.LittleEndian.Uint16(d[12:14])
 		dport := binary.LittleEndian.Uint16(d[14:16])
 		state := binary.LittleEndian.Uint32(d[16:20])
@@ -147,8 +150,8 @@ func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConf
 			Comm: comm,
 			PID:  int(pid),
 			Details: map[string]interface{}{
-				"laddr": fmt.Sprintf("%d.%d.%d.%d", byte(saddr), byte(saddr>>8), byte(saddr>>16), byte(saddr>>24)),
-				"daddr": fmt.Sprintf("%d.%d.%d.%d", byte(daddr), byte(daddr>>8), byte(daddr>>16), byte(daddr>>24)),
+				"laddr": saddr.String(),
+				"daddr": daddr.String(),
 				"lport": lport,
 				"dport": dport,
 				"state": state,

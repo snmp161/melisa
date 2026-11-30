@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/snmp161/melisa/internal/model"
 )
@@ -32,7 +33,10 @@ func (m *mockCommandRunner) Run(ctx context.Context, name string, args ...string
 
 func TestParseNetDev(t *testing.T) {
 	c := NewNetworkCollector("../../testdata/proc")
-	ifaces := c.parseNetDev()
+	ifaces, err := c.parseNetDev()
+	if err != nil {
+		t.Fatalf("parseNetDev: %v", err)
+	}
 
 	if len(ifaces) != 2 {
 		t.Fatalf("parseNetDev: got %d interfaces, want 2", len(ifaces))
@@ -101,9 +105,72 @@ func TestParseNetDev(t *testing.T) {
 
 func TestParseNetDevMissingFile(t *testing.T) {
 	c := NewNetworkCollector("/nonexistent/path")
-	ifaces := c.parseNetDev()
-	if ifaces != nil {
-		t.Errorf("parseNetDev with missing file: got %v, want nil", ifaces)
+	if ifaces, err := c.parseNetDev(); err == nil {
+		t.Errorf("parseNetDev with missing file: got %v, want error", ifaces)
+	}
+}
+
+func TestParseNetDevInvalidSource(t *testing.T) {
+	header := "Inter-|   Receive                                                |  Transmit\n" +
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+	tests := []struct {
+		name    string
+		content string
+		isDir   bool // create net/dev as a directory, so reading it fails
+	}{
+		{name: "unreadable (directory in place of file)", isDir: true},
+		{name: "header only", content: header},
+		{name: "truncated interface line", content: header + "    lo: 100 2 0 0\n"},
+		{name: "malformed counter", content: header + "    lo: x 2 0 0 0 0 0 0 100 2 0 0 0 0 0 0\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "net"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "net", "dev")
+			var err error
+			if tt.isDir {
+				err = os.Mkdir(path, 0o755)
+			} else {
+				err = os.WriteFile(path, []byte(tt.content), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ifaces, err := NewNetworkCollector(root).parseNetDev(); err == nil {
+				t.Errorf("parseNetDev = %v, want error", ifaces)
+			}
+		})
+	}
+}
+
+func TestParseNetDevSkipsMalformedLine(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "Inter-| header\n face | header\n" +
+		"  eth0: 1 2 3 4 0 0 0 0 5 6 7 8 0 0 0 0\n" +
+		"  bad0: 1 x 3 4 0 0 0 0 5 6 7 8 0 0 0 0\n"
+	if err := os.WriteFile(filepath.Join(root, "net", "dev"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ifaces, err := NewNetworkCollector(root).parseNetDev()
+	if err != nil {
+		t.Fatalf("parseNetDev: %v", err)
+	}
+	if len(ifaces) != 1 || ifaces[0].Name != "eth0" || ifaces[0].TxDropped != 8 {
+		t.Errorf("parseNetDev = %+v, want only eth0 with tx_dropped 8", ifaces)
+	}
+}
+
+func TestNetworkCollectMissingNetDev(t *testing.T) {
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+	c := NewNetworkCollectorWithRunner(t.TempDir(), &mockCommandRunner{})
+	if result, err := c.Collect(context.Background(), cfg); err == nil {
+		t.Fatalf("Collect: want error without /proc/net/dev, got result %+v", result)
 	}
 }
 

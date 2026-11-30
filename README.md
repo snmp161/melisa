@@ -159,7 +159,7 @@ sudo melisa collect --profile deep --focus disk -o report.json
 sudo melisa collect --profile standard --pid 12345 -o app.json
 
 # Profile a container
-sudo melisa collect --profile standard --cgroup /sys/fs/cgroup/system.slice/nginx.service -o nginx.json
+sudo melisa collect --profile standard --cgroup /system.slice/nginx.service -o nginx.json
 
 # Compare before/after a change
 melisa diff before.json after.json -o diff.json
@@ -358,7 +358,7 @@ Please open an issue first to discuss significant changes.
 - **No automatic proof of causality.** Anomalies are independent threshold checks. Correlating them into a root-cause chain requires additional analysis.
 - **Heuristic scoring.** Health Score is a weighted heuristic summary, not a calibrated measure of failure probability or overall system health.
 - **Recommendations require review.** Suggested sysctls and commands may not be appropriate for every workload; validate them before applying to production.
-- **Environment-dependent collection.** BCC tools require root, compatible kernel/BCC versions, and sometimes kernel headers. Tier 1 output can be partial when external utilities, files, or permissions are unavailable.
+- **Environment-dependent collection.** BCC tools require root, compatible kernel/BCC versions, and sometimes kernel headers. Tier 1 output can be partial when external utilities, files, or permissions are unavailable. When a collector's primary source, such as `/proc/stat` or `/proc/meminfo`, cannot be read, its result carries the reason in `errors` with `data: null`, and the analysis skips it instead of treating missing data as zero. Missing optional sources, such as PSI files and sysctls, are not yet reported this way.
 - **System-level only.** melisa does not explain application-internal causes. Use application profilers and traces for that analysis.
 - **NVIDIA GPUs only.** AMD ROCm support is not implemented.
 

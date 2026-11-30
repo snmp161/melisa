@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -636,5 +637,65 @@ func TestProcessCollector_WithTestdata(t *testing.T) {
 	}
 	if ps300.fds != 15 {
 		t.Errorf("PID 300 fds = %d, want 15", ps300.fds)
+	}
+}
+
+// ---------- primary source failures ----------
+
+func TestProcessCollect_NoData(t *testing.T) {
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+
+	t.Run("procfs not listable", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "missing")
+		if result, err := NewProcessCollector(root).Collect(context.Background(), cfg); err == nil {
+			t.Fatalf("Collect: want error, got result %+v", result)
+		}
+	})
+
+	t.Run("no readable processes", func(t *testing.T) {
+		root := t.TempDir()
+		writeMeminfo(t, root, 32768000)
+		if result, err := NewProcessCollector(root).Collect(context.Background(), cfg); err == nil {
+			t.Fatalf("Collect: want error, got result %+v", result)
+		}
+	})
+}
+
+func TestProcessCollect_MissingMeminfo(t *testing.T) {
+	root := t.TempDir()
+	writeProcStat(t, root, 100, "worker", "S", 10, 5, 1, 1000)
+
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+	result, err := NewProcessCollector(root).Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	// The process list is still valid; only mem_pct cannot be computed.
+	data, ok := result.Data.(*model.ProcessData)
+	if !ok || data.Total != 1 {
+		t.Fatalf("data = %+v, want one process", result.Data)
+	}
+	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "mem_pct") {
+		t.Errorf("Errors = %v, want one entry about mem_pct", result.Errors)
+	}
+}
+
+func TestCPUPercent(t *testing.T) {
+	tests := []struct {
+		name          string
+		before, after procStat
+		want          float64
+	}{
+		{"busy process", procStat{utime: 100, stime: 50}, procStat{utime: 150, stime: 100}, 100},
+		{"idle process", procStat{utime: 100}, procStat{utime: 100}, 0},
+		// A new process with the same PID has less CPU time than the old one.
+		{"PID reused between samples", procStat{utime: 5000, stime: 1000}, procStat{utime: 3}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cpuPercent(tt.before, tt.after, 100, time.Second); got != tt.want {
+				t.Errorf("cpuPercent = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

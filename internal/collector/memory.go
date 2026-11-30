@@ -5,6 +5,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -36,7 +37,9 @@ func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	data := &model.MemoryData{}
 
 	// /proc/meminfo
-	c.parseMeminfo(data)
+	if err := c.parseMeminfo(data); err != nil {
+		return nil, err
+	}
 
 	// /proc/vmstat — two-point sampling for rate computation
 	vmstat1 := c.parseVmstatRaw()
@@ -92,10 +95,14 @@ func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	}, nil
 }
 
-func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) {
-	f, err := os.Open(filepath.Join(c.procRoot, "meminfo"))
+// parseMeminfo fills data from /proc/meminfo. It returns an error when the
+// file cannot be read or has no valid MemTotal, since every memory metric
+// is relative to it.
+func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) error {
+	path := filepath.Join(c.procRoot, "meminfo")
+	f, err := os.Open(path)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -144,6 +151,13 @@ func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) {
 			}
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if data.TotalBytes == 0 {
+		return fmt.Errorf("parse %s: no valid MemTotal", path)
+	}
+	return nil
 }
 
 // parseVmstatFull reads /proc/vmstat, populates MemoryData fields AND returns raw counters for rate computation.
