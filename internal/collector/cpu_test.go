@@ -1,10 +1,15 @@
 package collector
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/snmp161/melisa/internal/model"
 )
 
 // testdataProc returns the absolute path to the shared testdata/proc directory.
@@ -32,7 +37,10 @@ func TestReadProcStat(t *testing.T) {
 	procRoot := testdataProc(t)
 	c := NewCPUCollector(procRoot)
 
-	agg, perCPU, ctxSw := c.readProcStat()
+	agg, perCPU, ctxSw, err := c.readProcStat()
+	if err != nil {
+		t.Fatalf("readProcStat: %v", err)
+	}
 
 	// Aggregate line: cpu  100000 2000 30000 800000 5000 1000 500 0 0 0
 	if agg.user != 100000 {
@@ -102,17 +110,51 @@ func TestReadProcStat(t *testing.T) {
 func TestReadProcStat_MissingFile(t *testing.T) {
 	c := NewCPUCollector("/nonexistent/path")
 
-	agg, perCPU, ctxSw := c.readProcStat()
+	if _, _, _, err := c.readProcStat(); err == nil {
+		t.Fatal("readProcStat: want error for missing /proc/stat, got nil")
+	}
+}
 
-	if agg.total() != 0 {
-		t.Errorf("aggregate total should be 0 for missing file, got %d", agg.total())
+func TestReadProcStat_InvalidSource(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string // written to stat unless isDir
+		isDir   bool   // create stat as a directory, so reading it fails
+	}{
+		{name: "unreadable (directory in place of file)", isDir: true},
+		{name: "empty file", content: ""},
+		{name: "no aggregate line", content: "cpu0 1 2 3 4 5 6 7 8\nctxt 99\n"},
+		{name: "truncated aggregate line", content: "cpu  5000 100\nctxt 99\n"},
+		{name: "malformed aggregate value", content: "cpu  5000 x 2000 90000 300 50 20 10\n"},
 	}
-	if perCPU != nil {
-		t.Errorf("perCPU should be nil for missing file, got %v", perCPU)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			path := filepath.Join(tmp, "stat")
+			var err error
+			if tt.isDir {
+				err = os.Mkdir(path, 0o755)
+			} else {
+				err = os.WriteFile(path, []byte(tt.content), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err := NewCPUCollector(tmp).readProcStat(); err == nil {
+				t.Error("readProcStat: want error, got nil")
+			}
+		})
 	}
-	if ctxSw != 0 {
-		t.Errorf("context switches should be 0 for missing file, got %d", ctxSw)
+}
+
+// mustComputeDelta calls computeDelta and fails the test on error.
+func mustComputeDelta(t *testing.T, c *CPUCollector, before, after cpuTimes) *model.CPUData {
+	t.Helper()
+	data, err := c.computeDelta(before, after)
+	if err != nil {
+		t.Fatalf("computeDelta: %v", err)
 	}
+	return data
 }
 
 // --- Test computeDelta ---
@@ -133,7 +175,7 @@ func TestComputeDelta(t *testing.T) {
 	// total after = 2000
 	// delta total = 1000
 
-	data := c.computeDelta(before, after)
+	data := mustComputeDelta(t, c, before, after)
 
 	// UserPct = (user_delta + nice_delta) / total_delta * 100
 	// = ((200-100) + (20-10)) / 1000 * 100 = 110/1000 * 100 = 11.0
@@ -187,13 +229,58 @@ func TestComputeDelta_ZeroInterval(t *testing.T) {
 		iowait: 20, irq: 5, softirq: 5, steal: 10,
 	}
 
-	data := c.computeDelta(same, same)
-
-	// When total delta is zero, all fields should be zero (safe division).
-	if data.UserPct != 0 || data.SystemPct != 0 || data.IdlePct != 0 {
-		t.Errorf("zero-interval delta should return all zeros; got User=%.2f System=%.2f Idle=%.2f",
-			data.UserPct, data.SystemPct, data.IdlePct)
+	// A zero total delta means no data for the interval. Zero percentages
+	// would read as 100% utilization, so computeDelta must return an error.
+	data, err := c.computeDelta(same, same)
+	if err == nil {
+		t.Fatalf("computeDelta: want error for zero delta, got %+v", data)
 	}
+	if data != nil {
+		t.Errorf("computeDelta: want nil data with the error, got %+v", data)
+	}
+}
+
+func TestComputeDelta_DecreasingCounter(t *testing.T) {
+	c := NewCPUCollector("")
+
+	// proc(5): iowait can decrease. It must count as zero, not wrap around.
+	before := cpuTimes{user: 100, idle: 800, iowait: 50}
+	after := cpuTimes{user: 300, idle: 1600, iowait: 40}
+	data := mustComputeDelta(t, c, before, after)
+
+	if data.IOWaitPct != 0 {
+		t.Errorf("IOWaitPct = %.4f, want 0", data.IOWaitPct)
+	}
+	// Total delta = 200 (user) + 800 (idle).
+	if !floatEq(data.UserPct, 20.0, 0.01) || !floatEq(data.IdlePct, 80.0, 0.01) {
+		t.Errorf("UserPct = %.4f, IdlePct = %.4f; want 20, 80", data.UserPct, data.IdlePct)
+	}
+}
+
+func TestCPUCollect_NoData(t *testing.T) {
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+
+	t.Run("missing /proc/stat", func(t *testing.T) {
+		result, err := NewCPUCollector(t.TempDir()).Collect(context.Background(), cfg)
+		if err == nil {
+			t.Fatalf("Collect: want error, got result %+v", result)
+		}
+	})
+
+	t.Run("counters did not advance", func(t *testing.T) {
+		tmp := t.TempDir()
+		content := "cpu  5000 100 2000 90000 300 50 20 10 0 0\nctxt 12345\n"
+		if err := os.WriteFile(filepath.Join(tmp, "stat"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		result, err := NewCPUCollector(tmp).Collect(context.Background(), cfg)
+		if err == nil {
+			t.Fatalf("Collect: want error, got result %+v", result)
+		}
+		if !strings.Contains(err.Error(), "did not advance") {
+			t.Errorf("error = %q, want it to mention that counters did not advance", err)
+		}
+	})
 }
 
 func TestComputeDelta_FullCPU(t *testing.T) {
@@ -203,7 +290,7 @@ func TestComputeDelta_FullCPU(t *testing.T) {
 	after := cpuTimes{user: 500, system: 500, idle: 1000}
 	// delta total = 1000, all from user+system
 
-	data := c.computeDelta(before, after)
+	data := mustComputeDelta(t, c, before, after)
 
 	if !floatEq(data.UserPct, 50.0, 0.01) {
 		t.Errorf("UserPct = %.4f, want 50.0", data.UserPct)
@@ -385,7 +472,7 @@ func TestParseCPUPSI(t *testing.T) {
 	c := NewCPUCollector(procRoot)
 
 	// Use computeDelta to get a real *model.CPUData, then call parseCPUPSI.
-	data := c.computeDelta(cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
+	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
 	c.parseCPUPSI(data)
 
 	if !floatEq(data.PSISome10, 2.50, 0.001) {
@@ -399,7 +486,7 @@ func TestParseCPUPSI(t *testing.T) {
 func TestParseCPUPSI_MissingFile(t *testing.T) {
 	c := NewCPUCollector("/nonexistent/path")
 
-	data := c.computeDelta(cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
+	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
 	c.parseCPUPSI(data)
 
 	// PSI not available should leave zeros.
@@ -422,7 +509,7 @@ func TestParseCPUPSI_FullLine(t *testing.T) {
 	}
 
 	c := NewCPUCollector(tmp)
-	data := c.computeDelta(cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
+	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
 	c.parseCPUPSI(data)
 
 	if !floatEq(data.PSISome10, 5.00, 0.001) {
@@ -449,7 +536,7 @@ func TestComputeDelta_LargeValues(t *testing.T) {
 	// UserPct = 500/3500*100 = ~14.29
 	// IdlePct = 3000/3500*100 = ~85.71
 
-	data := c.computeDelta(before, after)
+	data := mustComputeDelta(t, c, before, after)
 
 	if !floatEq(data.UserPct, 500.0/3500.0*100, 0.01) {
 		t.Errorf("UserPct = %.4f, want %.4f", data.UserPct, 500.0/3500.0*100)
@@ -471,7 +558,10 @@ func TestReadProcStat_MinimalFile(t *testing.T) {
 	}
 
 	c := NewCPUCollector(tmp)
-	agg, perCPU, ctxSw := c.readProcStat()
+	agg, perCPU, ctxSw, err := c.readProcStat()
+	if err != nil {
+		t.Fatalf("readProcStat: %v", err)
+	}
 
 	if agg.user != 5000 {
 		t.Errorf("user = %d, want 5000", agg.user)
@@ -490,21 +580,25 @@ func TestReadProcStat_MinimalFile(t *testing.T) {
 func TestReadProcStat_ShortFields(t *testing.T) {
 	tmp := t.TempDir()
 
-	// A /proc/stat where the cpu line has fewer than 9 fields (should be skipped).
-	content := "cpu  5000 100\ncpu0 1000\nctxt 99\n"
+	// Per-CPU lines with fewer than 9 fields or malformed values are skipped;
+	// a truncated aggregate line is an error (TestReadProcStat_InvalidSource).
+	content := "cpu  5000 100 2000 90000 300 50 20 10\ncpu0 1000\ncpu1 1 2 3 x 5 6 7 8\n" +
+		"cpu2 10 20 30 40 50 60 70 80\nctxt 99\n"
 	if err := os.WriteFile(filepath.Join(tmp, "stat"), []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
 
 	c := NewCPUCollector(tmp)
-	agg, perCPU, ctxSw := c.readProcStat()
-
-	// Both cpu lines have <9 fields, so aggregate should be zero.
-	if agg.total() != 0 {
-		t.Errorf("aggregate total should be 0 for short fields, got %d", agg.total())
+	agg, perCPU, ctxSw, err := c.readProcStat()
+	if err != nil {
+		t.Fatalf("readProcStat: %v", err)
 	}
-	if len(perCPU) != 0 {
-		t.Errorf("perCPU should be empty for short fields, got %d", len(perCPU))
+
+	if agg.user != 5000 {
+		t.Errorf("aggregate user = %d, want 5000", agg.user)
+	}
+	if len(perCPU) != 1 || perCPU[2].user != 10 {
+		t.Errorf("perCPU = %v, want only cpu2", perCPU)
 	}
 	if ctxSw != 99 {
 		t.Errorf("ctxSw = %d, want 99", ctxSw)

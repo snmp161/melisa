@@ -81,7 +81,7 @@ Diff покажет что улучшилось, что ухудшилось, и
 | Глубокий анализ (стеки, memleak) | `sudo melisa collect --profile deep -o report.json` |
 | Только сеть | `sudo melisa collect --profile standard --focus network -o net.json` |
 | Конкретный процесс | `sudo melisa collect --profile standard --pid 12345 -o app.json` |
-| Контейнер | `sudo melisa collect --profile standard --cgroup /sys/fs/cgroup/.../nginx.service -o cg.json` |
+| Контейнер | `sudo melisa collect --profile standard --cgroup /system.slice/nginx.service -o cg.json` |
 | Установить BCC tools | `sudo melisa install` |
 | Использовать с Claude/Cursor | `melisa mcp` → [гайд по MCP](13-ai-integration.md) |
 
@@ -100,7 +100,7 @@ melisa collect   Сбор метрик и генерация JSON-отчёта
   --profile       quick|standard|deep (по умолчанию: standard)
   --focus         cpu,memory,disk,network,stacks
   --pid           Фильтр по PID
-  --cgroup        Фильтр по cgroup
+  --cgroup        Фильтр по cgroup, путь от корня cgroup (например, /system.slice/nginx.service)
   --duration      Переопределить длительность (например, 15s, 1m)
   --ai-prompt     Включить AI-промпт в отчёт
   --output, -o    Файл вывода (- для stdout)

@@ -5,6 +5,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -59,7 +60,10 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 	start := time.Now()
 
 	// Two-point sampling
-	sample1 := c.readDiskStats()
+	sample1, err := c.readDiskStats()
+	if err != nil {
+		return nil, err
+	}
 
 	interval := cfg.SampleInterval
 	if interval == 0 {
@@ -71,7 +75,10 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 		return nil, ctx.Err()
 	}
 
-	sample2 := c.readDiskStats()
+	sample2, err := c.readDiskStats()
+	if err != nil {
+		return nil, err
+	}
 
 	// Compute deltas
 	data := &model.DiskData{}
@@ -151,10 +158,13 @@ func (c *DiskCollector) parseIOPSI(data *model.DiskData) {
 	}
 }
 
-func (c *DiskCollector) readDiskStats() map[string]diskStatsRaw {
-	f, err := os.Open(filepath.Join(c.procRoot, "diskstats"))
+// readDiskStats returns the counters of whole disks from /proc/diskstats.
+// A readable file without whole disks yields an empty map, not an error.
+func (c *DiskCollector) readDiskStats() (map[string]diskStatsRaw, error) {
+	path := filepath.Join(c.procRoot, "diskstats")
+	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -179,7 +189,10 @@ func (c *DiskCollector) readDiskStats() map[string]diskStatsRaw {
 		}
 		result[name] = s
 	}
-	return result
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return result, nil
 }
 
 // parseDiskStatsFields parses the counters the collector uses from one

@@ -1,10 +1,12 @@
 package collector
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/snmp161/melisa/internal/model"
 )
@@ -72,10 +74,9 @@ func TestIsVirtualOrPartition(t *testing.T) {
 
 func TestReadDiskStats(t *testing.T) {
 	dc := NewDiskCollector(testProcRoot, testSysRoot)
-	stats := dc.readDiskStats()
-
-	if stats == nil {
-		t.Fatal("readDiskStats returned nil")
+	stats, err := dc.readDiskStats()
+	if err != nil {
+		t.Fatalf("readDiskStats: %v", err)
 	}
 
 	// Should contain only whole disks: sda and nvme0n1.
@@ -155,10 +156,40 @@ func TestReadDiskStats(t *testing.T) {
 
 func TestReadDiskStats_MissingFile(t *testing.T) {
 	dc := NewDiskCollector("/nonexistent/path", testSysRoot)
-	stats := dc.readDiskStats()
+	if stats, err := dc.readDiskStats(); err == nil {
+		t.Errorf("readDiskStats: want error for missing procfs, got %v", stats)
+	}
+}
 
-	if stats != nil {
-		t.Errorf("expected nil for missing procfs, got %v", stats)
+func TestReadDiskStats_Unreadable(t *testing.T) {
+	root := t.TempDir()
+	// A directory in place of the file: opening succeeds, reading fails.
+	if err := os.Mkdir(filepath.Join(root, "diskstats"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if stats, err := NewDiskCollector(root, testSysRoot).readDiskStats(); err == nil {
+		t.Errorf("readDiskStats: want error for unreadable file, got %v", stats)
+	}
+}
+
+func TestReadDiskStats_NoWholeDisks(t *testing.T) {
+	root := t.TempDir()
+	// Only a loop device: readable, so an empty result is data, not an error.
+	content := "   7       0 loop0 100 0 800 10 0 0 0 0 0 10 10\n"
+	if err := os.WriteFile(filepath.Join(root, "diskstats"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := NewDiskCollector(root, testSysRoot).readDiskStats()
+	if err != nil || len(stats) != 0 {
+		t.Errorf("readDiskStats = %v, %v; want empty map and no error", stats, err)
+	}
+}
+
+func TestDiskCollect_MissingDiskstats(t *testing.T) {
+	cfg := CollectConfig{SampleInterval: time.Millisecond}
+	result, err := NewDiskCollector(t.TempDir(), testSysRoot).Collect(context.Background(), cfg)
+	if err == nil {
+		t.Fatalf("Collect: want error without /proc/diskstats, got result %+v", result)
 	}
 }
 
@@ -176,7 +207,10 @@ func TestReadDiskStats_MalformedLines(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stats := NewDiskCollector(root, testSysRoot).readDiskStats()
+	stats, err := NewDiskCollector(root, testSysRoot).readDiskStats()
+	if err != nil {
+		t.Fatalf("readDiskStats: %v", err)
+	}
 	if len(stats) != 1 {
 		t.Fatalf("got devices %v, want only sda", stats)
 	}

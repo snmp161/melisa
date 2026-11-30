@@ -31,6 +31,10 @@
 
 v1 отдаёт `throttled_time` в **наносекундах**, v2 в **микросекундах**. melisa нормализует v1, деля на 1000.
 
+## Целевая cgroup (`--cgroup`)
+
+С `--cgroup PATH`, где `PATH` указан от корня cgroup (например, `/system.slice/nginx.service`, как в `/proc/<pid>/cgroup`), метрики читаются из этой cgroup, а не из корневой: `/sys/fs/cgroup/PATH` в v2, `cpu/PATH` и `memory/PATH` в v1. Если такой cgroup нет в этих иерархиях или файловая система cgroup не смонтирована, коллектор возвращает ошибку, а не нулевое потребление: опечатка в пути видна в `errors` отчёта.
+
 ## Интерпретация throttling
 
 | nr_throttled | Оценка |

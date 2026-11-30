@@ -68,18 +68,21 @@ type CrossNUMAPair struct {
 ```go
 func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
     topo := &model.PCIeTopology{NICNUMAMap: make(map[string]int)}
-    topo.GPUs = c.detectNvidiaGPUs(ctx)     // Шаг 1
+    var resultErrors []string
+    gpus, err := c.detectNvidiaGPUs(ctx)     // Шаг 1
+    if err != nil {
+        resultErrors = append(resultErrors, err.Error())
+    }
+    topo.GPUs = gpus
     c.buildNICNUMAMap(topo)                  // Шаг 2
     c.findCrossNUMAPairs(topo)               // Шаг 3
 
-    if len(topo.GPUs) == 0 && len(topo.NICNUMAMap) == 0 {
-        return nil, nil   // корректно: ничего не обнаружено, нет результата
-    }
-    return &model.Result{Collector: c.Name(), Data: topo}, nil
+    // Пустая топология — тоже результат.
+    return &model.Result{Collector: c.Name(), Data: topo, Errors: resultErrors}, nil
 }
 ```
 
-Возврат `nil, nil` означает "не применимо". Оркестратор исключает этот коллектор из отчёта. Без лишнего шума.
+Коллектор всегда возвращает результат. Если ничего не обнаружено, `data` — пустой объект: видно, что проверка выполнялась и не нашла ни GPU, ни NIC с NUMA-привязкой.
 
 ### Шаг 1: detectNvidiaGPUs
 
@@ -92,7 +95,7 @@ nvidia-smi --query-gpu=index,name,driver_version,pci.bus_id,memory.total,\
 ```
 
 - **Таймаут 5 секунд** -- nvidia-smi может зависнуть при проблемном драйвере. Выделенный `context.WithTimeout` предотвращает блокировку сбора данных.
-- **Корректная деградация** -- если nvidia-smi отсутствует или завершается с ошибкой, возвращает nil.
+- **nvidia-smi отсутствует или сбоит** -- отсутствующий `nvidia-smi` означает, что опрашивать нечего, и ошибкой не считается. Если `nvidia-smi` установлен, но завершается с ошибкой или по таймауту, это попадает в `errors`: часто это признак проблемы с драйвером. Карта NUMA для NIC при этом всё равно собирается.
 - **Поиск NUMA** -- для каждого GPU читает `/sys/bus/pci/devices/<bus_id>/numa_node`. PCI bus ID из nvidia-smi (например, `00000000:07:00.0`) напрямую отображается на путь в sysfs.
 
 ### Шаг 2: buildNICNUMAMap
@@ -207,7 +210,15 @@ Warning=1, Critical=1: cross-NUMA -- это бинарное состояние.
 
 ### GPU не обнаружен
 
-`detectNvidiaGPUs()` возвращает nil. Если у NIC тоже нет NUMA-привязки, `Collect()` возвращает `nil, nil`. Коллектор полностью отсутствует в отчёте.
+`detectNvidiaGPUs()` не возвращает ни одного GPU. Если у NIC тоже нет NUMA-привязки, у результата пустые данные:
+
+```json
+{
+  "collector": "gpu_pcie",
+  "category": "system",
+  "data": {}
+}
+```
 
 ## Диагностические команды
 
@@ -321,7 +332,7 @@ $ NCCL_DEBUG=INFO ./my_app 2>&1 | grep -i "gpu direct"  # активен?
 
 **Почему уровень 1?** sysfs доступен для чтения всем. nvidia-smi не требует root. Весь коллектор работает без привилегий.
 
-**Почему возврат `nil, nil`?** Сервер без GPU не должен иметь секцию GPU с пустыми массивами. Nil означает "не применимо".
+**Почему пустой результат, а не никакого?** Коллектор, молча исчезающий из отчёта, нельзя отличить от коллектора, который не запускался. Пустой объект `data` показывает, что проверка выполнялась и ничего не нашла, а сбой `nvidia-smi` виден в `errors`.
 
 **Почему Warning=1 и Critical=1?** Не бывает "слегка cross-NUMA". Либо ваша топология правильная, либо нет.
 

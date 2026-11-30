@@ -11,6 +11,7 @@ This file tracks the remaining Melisa tasks and their acceptance criteria.
 - Tasks 70–84 and the *Direction for the next months* section come from an operations review (SRE, DevOps, system administration) on the same date.
 - Tasks 85–93 come from a coverage review on the same date, which compared every procfs/sysfs path and external command the collectors read against a map of Linux system diagnostics.
 - Tasks 94–99 come from a kernel-compatibility review on 2026-11-28 against commit `b4638fb`. The review host runs kernel 7.0; behavior on other kernels is marked *inferred* where it was not observed.
+- Task 18 (report Tier 1 read failures instead of zero values) was completed on 2026-11-30.
 
 Tasks may be delivered in batches by stage (see *Direction for the next months*). Each task in a batch still needs focused verification, documentation updates where applicable, and a green full CI run before delivery.
 
@@ -29,7 +30,7 @@ Principles:
 | Stage | Goal | Tasks |
 |---|---|---|
 | 1, about one month | A trustworthy snapshot | 10, 11, 12, 13, 14, 29, 56, 70, 71, 72, 85, 95, 96; release v0.2.0 afterwards (task 47) |
-| 2, months 1–3 | Operator-grade Tier 1 and safe runs | 73, 74, 75, 76, 77, 78, 79, 80, 82, 86, 87, 88, 89, 91, 94, 97, 98, 99, and 15, 17, 18, 19, 20, 21 |
+| 2, months 1–3 | Operator-grade Tier 1 and safe runs | 73, 74, 75, 76, 77, 78, 79, 80, 82, 86, 87, 88, 89, 91, 94, 97, 98, 99, and 15, 17, 19, 20, 21 |
 | 3, months 3–6 | Native core and integration | 30, 35, 83, 81, 84, 90, 92, 93, and 31, 32, 33 |
 
 - Engineering tasks (CI, refactoring, code quality) run alongside, preferably in the stage that touches the same code.
@@ -276,11 +277,11 @@ Only the final GoReleaser step needs write access.
 - Six of the 45 sysctl paths that the collectors read are missing on the review host (task 85).
 - RHEL and Rocky kernels disable PSI by default (it is enabled with the `psi=1` boot parameter). There, `/proc/pressure` is absent, the three PSI rules can never fire, and the report shows no sign of it (inferred; not run on RHEL).
 - A report therefore cannot distinguish "not supported on this kernel", "permission denied", and "measured zero".
-- Task 18 covers failures of a collector's primary source. This task covers optional sources and kernel features.
+- Since 2026-11-30, Tier 1 collectors report failures of their primary source as errors (`docs/en/15-orchestrator.md`, *Collector Failures*). This task covers optional sources and kernel features.
 
 **Scope:**
 
-- Make the procfs and sysfs helpers return a value plus an error kind: not present, permission denied, or malformed (shared with task 18).
+- Make the procfs and sysfs helpers return a value plus an error kind: not present, permission denied, or malformed.
 - Have each collector record every unavailable optional source in `errors`, together with the kind and the path.
 - Make anomaly evaluators skip unavailable data. List "not measured on this host" in the text summary (task 71).
 - Consider a per-source availability map in the report (see *Schema change candidates*).
@@ -409,27 +410,6 @@ Only the final GoReleaser step needs write access.
 - Update the README health score table and `docs/en/11-anomaly-detection.md` / `docs/ru/11-anomaly-detection.md`.
 
 **Done when:** table-driven tests show no penalties or anomalies for four fixtures: a busy server with many TIME_WAIT sockets, an unthrottled container, a deep NVMe queue, and a low-traffic single-queue NIC. They also include a true positive for each metric.
-
-### 18. Report Tier 1 read failures instead of zero values
-
-**Size:** M
-
-**Evidence:**
-
-- `internal/collector/cpu.go:161` returns an empty `CPUData` when the total delta is zero, which also happens when `/proc/stat` cannot be read. The resulting `IdlePct = 0` produces 100% CPU utilization, a critical `cpu_utilization` anomaly, and a large health-score deduction.
-- `readProcStat`, `readDiskStats`, and similar helpers return zero values or `nil` on errors, and `Collect` reports success without `errors`. AGENTS.md forbids hiding failures behind empty successful results.
-- CodeQL alerts #1–#3 (`go/incorrect-integer-conversion` in the disk and memory collectors) were resolved on 2026-11-30. The disk collector now handles 32-bit wraparound of the `/proc/diskstats` time fields and resets of the cumulative counters, and both collectors reject out-of-range values.
-- As of 2026-11-30, `gosec` rule G115 still reports three unchecked integer conversions in non-test code: `internal/collector/ebpf_tcpretrans.go:150`–`151` and `internal/observer/overhead.go:108`.
-- `GPUCollector.Collect` returns `nil, nil` when nothing is detected (`internal/collector/gpu.go:50`, reported by `nilnil`), so the collector silently disappears from the report.
-
-**Scope:**
-
-- Return an error, or add a `Result.Errors` entry, when a collector's primary source is unreadable or malformed.
-- Treat zero-delta or missing samples as "no data". Make USE metrics and anomaly evaluators skip missing data.
-- Resolve the remaining G115 conversions without unchecked narrowing.
-- Test missing, unreadable, truncated, and static (zero-delta) inputs with `ProcRoot`/`SysRoot` in `t.TempDir()`.
-
-**Done when:** no Tier 1 collector reports success with metrics derived from missing data, the tests above pass without root, and CodeQL, `gosec` G115, and `nilnil` report nothing for these files.
 
 ### 19. Bound the cost of a collection run
 
@@ -569,7 +549,7 @@ Only the final GoReleaser step needs write access.
 - Add fixture-based `Collect` tests for every Tier 1 collector using `ProcRoot`/`SysRoot` and fake runners.
 - Test `BCCExecutor.Run` with a helper process, keeping the production security defaults unchanged.
 - Pass `SysRoot` to the network collector.
-- Cover whatever tasks 10, 15, 18, and 20 do not already cover.
+- Cover whatever tasks 10, 15, and 20 do not already cover.
 
 **Done when:** every function listed above is covered, including error and cancellation paths, without root, BCC, eBPF, or host procfs/sysfs.
 
@@ -1329,7 +1309,7 @@ iostat computes `r_await` and `w_await` from the read and write ticks (`fields[6
   |---|---:|---|
   | `errorlint` | 1 | `executor.go:188`: type assertion on the `ExitError` (task 10) |
   | `nilerr` | 1 | `parsers.go:332`–`335` (task 10) |
-  | `nilnil` | 1 | `gpu.go:50` (task 18) |
+  | `nilnil` | 1 | `gpu.go:50`, resolved on 2026-11-30 |
   | `noctx` | 13 | 12 in the installer (task 23); `executor.go:81` is intentional and needs a justified exclusion |
   | `forcetypeassert` | 2 | `executor.go:85`–`86` (task 64) |
   | `gochecknoglobals` | 10 | task 42 |
@@ -1337,7 +1317,7 @@ iostat computes `r_await` and `w_await` from the read and write ticks (`fields[6
   | `gocognit`, `nestif` | 9, 11 | task 61 |
   | `dupl` | 0 / 145 | 0 at the default threshold of 150 tokens, 145 pairs at a threshold of 60 (task 62) |
   | `modernize` | 49 | task 63 |
-  | `gosec` | 44 | G304 ×22 and G204 ×7 are expected for procfs reads and the executor; G115 ×14 (task 18); G306 ×1 |
+  | `gosec` | 44 | G304 ×22 and G204 ×7 are expected for procfs reads and the executor; G115 ×14, resolved on 2026-11-30; G306 ×1 |
 
 - `goconst` (245) and `revive` (130) are noisy without tuning.
 
@@ -1651,7 +1631,7 @@ Version and build metadata are covered by task 27.
 
 **Scope:**
 
-- Move procfs/sysfs reading and parsing helpers into one tested package (for example `internal/procfs`). The helpers return errors (task 18).
+- Move procfs/sysfs reading and parsing helpers into one tested package (for example `internal/procfs`). The helpers return errors (task 95).
 - Add a generic lookup (for example `dataOf[T any](r *Report, category string) (*T, bool)`) and use it in analysis code.
 - Replace the tabular closures with a declarative helper (task 66).
 - Use one constructor with explicit dependencies, and remove redundant code.
@@ -2017,7 +1997,7 @@ These settings were changed with `gh` from the maintainer's account. They are re
   - head branches deleted on merge;
   - auto-merge allowed;
   - update-branch suggestions enabled.
-- CodeQL default setup enabled for Actions, Go, and Python. The first run succeeded and opened three alerts, which were resolved on 2026-11-30 (task 18).
+- CodeQL default setup enabled for Actions, Go, and Python. The first run succeeded and opened three alerts, which were resolved on 2026-11-30.
 - Tag rulesets:
   - `Release tags: admin-only creation`: only repository admins can create `refs/tags/v*`;
   - `Release tags: immutable`: `v*` tags cannot be updated or deleted, and nobody can bypass this. If a broken tag must be removed, disable the ruleset temporarily.

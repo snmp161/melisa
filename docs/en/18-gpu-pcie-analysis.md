@@ -68,18 +68,21 @@ type CrossNUMAPair struct {
 ```go
 func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
     topo := &model.PCIeTopology{NICNUMAMap: make(map[string]int)}
-    topo.GPUs = c.detectNvidiaGPUs(ctx)     // Step 1
+    var resultErrors []string
+    gpus, err := c.detectNvidiaGPUs(ctx)     // Step 1
+    if err != nil {
+        resultErrors = append(resultErrors, err.Error())
+    }
+    topo.GPUs = gpus
     c.buildNICNUMAMap(topo)                  // Step 2
     c.findCrossNUMAPairs(topo)               // Step 3
 
-    if len(topo.GPUs) == 0 && len(topo.NICNUMAMap) == 0 {
-        return nil, nil   // graceful: nothing detected, no result
-    }
-    return &model.Result{Collector: c.Name(), Data: topo}, nil
+    // An empty topology is a result too.
+    return &model.Result{Collector: c.Name(), Data: topo, Errors: resultErrors}, nil
 }
 ```
 
-The `nil, nil` return means "not applicable." The orchestrator omits this collector from the report. No noise.
+The collector always reports a result. When nothing is detected, `data` is an empty object, which shows that the check ran and found no GPU and no NIC with NUMA affinity.
 
 ### Step 1: detectNvidiaGPUs
 
@@ -92,7 +95,7 @@ nvidia-smi --query-gpu=index,name,driver_version,pci.bus_id,memory.total,\
 ```
 
 - **5-second timeout** -- nvidia-smi can hang on a wedged driver. A dedicated `context.WithTimeout` prevents blocking the collection.
-- **Graceful degradation** -- if nvidia-smi is missing or fails, returns nil.
+- **Missing vs. failing nvidia-smi** -- a missing `nvidia-smi` means there is no NVIDIA GPU to query and is not an error. An `nvidia-smi` that is installed but fails or times out is reported in `errors`, because it often points to a driver problem; the NIC NUMA map is still collected.
 - **NUMA lookup** -- for each GPU, reads `/sys/bus/pci/devices/<bus_id>/numa_node`. The PCI bus ID from nvidia-smi (e.g., `00000000:07:00.0`) maps directly to a sysfs path.
 
 ### Step 2: buildNICNUMAMap
@@ -207,7 +210,15 @@ Anomaly fires:
 
 ### No GPU Detected
 
-`detectNvidiaGPUs()` returns nil. If NICs also lack NUMA affinity, `Collect()` returns `nil, nil`. The collector is absent from the report entirely.
+`detectNvidiaGPUs()` returns no GPUs. If NICs also lack NUMA affinity, the result has empty data:
+
+```json
+{
+  "collector": "gpu_pcie",
+  "category": "system",
+  "data": {}
+}
+```
 
 ## Diagnostic Commands
 
@@ -321,7 +332,7 @@ melisa's cross-NUMA detection is particularly valuable here: a misconfigured top
 
 **Why Tier 1?** sysfs is world-readable. nvidia-smi needs no root. Entire collector runs unprivileged.
 
-**Why `nil, nil` return?** A server without GPUs should not have a GPU section with empty arrays. Nil means "not applicable."
+**Why an empty result instead of none?** A collector that silently disappears from the report cannot be told apart from one that did not run. An empty `data` object states that the check ran and found nothing, and a failing `nvidia-smi` is visible in `errors`.
 
 **Why Warning=1 and Critical=1?** There is no "slightly cross-NUMA." Either your topology is correct or it is not.
 

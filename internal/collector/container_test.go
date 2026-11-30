@@ -1,6 +1,9 @@
 package collector
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -171,6 +174,56 @@ func TestIsHex(t *testing.T) {
 			got := isHex(tt.input)
 			if got != tt.want {
 				t.Errorf("isHex(%q) = %v, want %v", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// ---------- target cgroup (--cgroup) ----------
+
+func TestContainerCollectTargetCgroup(t *testing.T) {
+	const target = "/system.slice/app.service"
+	tests := []struct {
+		name    string
+		dirs    []string // created under sysRoot/fs/cgroup
+		files   []string // created under sysRoot/fs/cgroup
+		wantErr bool
+	}{
+		{name: "v2 target exists", files: []string{"cgroup.controllers"}, dirs: []string{target}},
+		{name: "v2 target missing", files: []string{"cgroup.controllers"}, wantErr: true},
+		{name: "v1 target exists", dirs: []string{"cpu" + target, "memory" + target}},
+		{name: "v1 target missing in memory hierarchy", dirs: []string{"cpu" + target}, wantErr: true},
+		{name: "no cgroup filesystem", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sysRoot := t.TempDir()
+			base := filepath.Join(sysRoot, "fs", "cgroup")
+			if err := os.MkdirAll(base, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, d := range tt.dirs {
+				if err := os.MkdirAll(filepath.Join(base, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, f := range tt.files {
+				if err := os.WriteFile(filepath.Join(base, f), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			c := NewContainerCollector(t.TempDir(), sysRoot)
+			cfg := CollectConfig{TargetCgroups: []string{target}}
+			result, err := c.Collect(context.Background(), cfg)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("Collect: want error for a missing target cgroup, got %+v", result)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
 			}
 		})
 	}

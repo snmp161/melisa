@@ -6,6 +6,8 @@ melisa's anomaly detection engine (`internal/model/anomaly.go`) applies **37 thr
 
 All rate-based rules use two-point sampling (delta/interval) to detect issues happening *right now*, not historical cumulative counters.
 
+Rules evaluate only collector results that have data. A collector whose primary source failed reports the error in `errors` with `data: null` and contributes no anomaly (see Chapter 15, *Collector Failures*).
+
 ## How It Works
 
 ```go

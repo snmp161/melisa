@@ -180,7 +180,7 @@ Examples:
 	collectCmd.Flags().BoolVar(&collectAIPrompt, "ai-prompt", false, "Include AI analysis prompt in output")
 	collectCmd.Flags().StringVar(&collectDuration, "duration", "", "Override profile duration (e.g. 15s, 1m)")
 	collectCmd.Flags().IntVar(&collectPID, "pid", 0, "Filter to specific PID")
-	collectCmd.Flags().StringVar(&collectCgroup, "cgroup", "", "Filter to specific cgroup path")
+	collectCmd.Flags().StringVar(&collectCgroup, "cgroup", "", "Filter to a cgroup path relative to the cgroup root, e.g. /system.slice/nginx.service")
 	collectCmd.Flags().IntVar(&collectMaxEvents, "max-events", 1000, "Max events per collector")
 	collectCmd.Flags().BoolVarP(&collectQuiet, "quiet", "q", false, "Suppress progress output")
 	collectCmd.Flags().BoolVarP(&collectVerbose, "verbose", "v", false, "Enable debug logging")

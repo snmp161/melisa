@@ -90,6 +90,10 @@ func (c *ContainerCollector) extractContainerID(cgroupPath string) string {
 
 **Critical difference**: v1 reports `throttled_time` in ***nanoseconds***, v2 in ***microseconds***. melisa normalizes v1 by dividing by 1000.
 
+### Target cgroup (`--cgroup`)
+
+With `--cgroup PATH`, where `PATH` is relative to the cgroup root (for example, `/system.slice/nginx.service`, as in `/proc/<pid>/cgroup`), metrics are read from that cgroup instead of the root: `/sys/fs/cgroup/PATH` on v2, and `cpu/PATH` and `memory/PATH` on v1. If the cgroup does not exist in these hierarchies, or no cgroup filesystem is mounted, the collector returns an error instead of reporting zero usage, so a mistyped path is visible in the report's `errors`.
+
 ## Cgroup CPU Throttling — The Silent Killer
 
 ### How It Works (CFS Bandwidth Control)

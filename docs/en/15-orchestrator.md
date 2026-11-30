@@ -62,19 +62,23 @@ The signal handler goroutine is started **after** `context.WithTimeout()` to ens
 ### Parallel Collector Execution
 
 ```go
-func (o *Orchestrator) runCollectors(ctx context.Context, cfg collector.CollectConfig) map[string][]model.Result {
+func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []collector.Collector) map[string][]*model.Result {
     var wg sync.WaitGroup
     var mu sync.Mutex
-    results := make(map[string][]model.Result)
+    results := make(map[string][]*model.Result)
 
-    for _, c := range o.collectors {
+    for _, c := range collectors {
         wg.Add(1)
         go func(c collector.Collector) {
             defer wg.Done()
-            result, err := c.Collect(ctx, cfg)
-            if err != nil { return }
+            // A panic is recovered and recorded like an error.
+            result, err := c.Collect(ctx, o.config)
+            if err != nil {
+                // Keep the collector in the report: errors set, data null.
+                result = &model.Result{Collector: c.Name(), Category: c.Category(), Errors: []string{err.Error()}}
+            }
             mu.Lock()
-            results[c.Category()] = append(results[c.Category()], *result)
+            results[c.Category()] = append(results[c.Category()], result)
             mu.Unlock()
         }(c)
     }
@@ -84,6 +88,23 @@ func (o *Orchestrator) runCollectors(ctx context.Context, cfg collector.CollectC
 ```
 
 **Key concurrency pattern**: Each collector runs in its own goroutine. Results are protected by a mutex when appending to the shared map. The `WaitGroup` ensures all collectors complete before proceeding to analysis.
+
+### Collector Failures
+
+A failed collector stays in the report. When `Collect` returns an error or panics, the orchestrator records a result with the message in `errors` and `data: null`. USE metrics, anomaly rules, and recommendations skip results without data, so missing data never reads as a measured zero and causes no health-score deduction.
+
+Tier 1 collectors return an error when their primary source cannot be read or holds no usable data:
+
+| Collector | Primary source | Error when |
+|---|---|---|
+| `cpu_utilization` | `/proc/stat` | the file is unreadable; the aggregate `cpu` line is missing, truncated, or malformed; or the counters do not advance between samples |
+| `memory_info` | `/proc/meminfo` | the file is unreadable or has no valid `MemTotal` |
+| `disk_stats` | `/proc/diskstats` | the file is unreadable |
+| `network_stats` | `/proc/net/dev` | the file is unreadable or lists no valid interface |
+| `process_info` | `/proc/<pid>/stat` | `/proc` cannot be listed or holds no readable process |
+| `container_info` | the cgroup given with `--cgroup` | the cgroup does not exist in the hierarchies the metrics are read from |
+
+A collector can also return data together with `errors` when only part of it is unavailable: `process_info` reports that `mem_pct` was not computed without `MemTotal`, and `gpu_pcie` reports an `nvidia-smi` that is installed but fails. Missing optional sources, such as PSI files and sysctls, still appear as zero or absent fields.
 
 ## Collection Profiles
 

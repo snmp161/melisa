@@ -81,7 +81,7 @@ The diff shows what improved, what regressed, and health score delta.
 | Deep dive (stacks, memleak, biotop) | `sudo melisa collect --profile deep -o report.json` |
 | Focus on network only | `sudo melisa collect --profile standard --focus network -o net.json` |
 | Profile a specific process | `sudo melisa collect --profile standard --pid 12345 -o app.json` |
-| Profile a container | `sudo melisa collect --profile standard --cgroup /sys/fs/cgroup/system.slice/nginx.service -o cg.json` |
+| Profile a container | `sudo melisa collect --profile standard --cgroup /system.slice/nginx.service -o cg.json` |
 | Install BCC tools (first time) | `sudo melisa install` |
 | Use with Claude/Cursor (MCP) | `melisa mcp` → [MCP setup guide](13-ai-integration.md) |
 | Check system capabilities | `melisa capabilities` |
@@ -101,7 +101,7 @@ melisa collect   Collect metrics and produce JSON report
   --profile       quick|standard|deep (default: standard)
   --focus         cpu,memory,disk,network,stacks (comma-separated)
   --pid           Filter to specific PID
-  --cgroup        Filter to cgroup path
+  --cgroup        Filter to cgroup path relative to the cgroup root (e.g., /system.slice/nginx.service)
   --duration      Override profile duration (e.g., 15s, 1m)
   --ai-prompt     Include AI analysis prompt in output
   --output, -o    Output file (- for stdout)

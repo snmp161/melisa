@@ -34,13 +34,21 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	start := time.Now()
 
 	// Get total memory for percentage calculation
+	var resultErrors []string
 	totalMem := c.getTotalMemory()
+	if totalMem == 0 {
+		resultErrors = append(resultErrors, fmt.Sprintf(
+			"no valid MemTotal in %s: mem_pct not computed", filepath.Join(c.procRoot, "meminfo")))
+	}
 
 	// Get clock ticks per second (typically 100)
 	clkTck := 100.0
 
 	// Read all PIDs first pass for CPU baseline
-	pids1 := c.readAllPIDs()
+	pids1, err := c.readAllPIDs()
+	if err != nil {
+		return nil, err
+	}
 
 	// Wait for sample interval
 	interval := cfg.SampleInterval
@@ -54,7 +62,10 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	}
 
 	// Second pass
-	pids2 := c.readAllPIDs()
+	pids2, err := c.readAllPIDs()
+	if err != nil {
+		return nil, err
+	}
 
 	// Calculate CPU deltas
 	var processes []model.ProcessInfo
@@ -82,11 +93,9 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 			zombie++
 		}
 
-		p1, ok := pids1[pid]
 		cpuPct := 0.0
-		if ok {
-			totalTimeDelta := float64((p2.utime + p2.stime) - (p1.utime + p1.stime))
-			cpuPct = totalTimeDelta / clkTck / interval.Seconds() * 100
+		if p1, ok := pids1[pid]; ok {
+			cpuPct = cpuPercent(p1, p2, clkTck, interval)
 		}
 
 		memPct := 0.0
@@ -157,6 +166,7 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 		StartTime: start,
 		EndTime:   time.Now(),
 		Data:      data,
+		Errors:    resultErrors,
 	}, nil
 }
 
@@ -170,10 +180,23 @@ type procStat struct {
 	fds     int
 }
 
-func (c *ProcessCollector) readAllPIDs() map[int]procStat {
+// cpuPercent returns a process's CPU usage between two samples. CPU time
+// that decreased means the PID was reused by a new process between the
+// samples, so there is no usage to report.
+func cpuPercent(before, after procStat, clkTck float64, interval time.Duration) float64 {
+	b, a := before.utime+before.stime, after.utime+after.stime
+	if a < b {
+		return 0
+	}
+	return float64(a-b) / clkTck / interval.Seconds() * 100
+}
+
+// readAllPIDs reads the stat of every process under procRoot. It returns an
+// error when procRoot cannot be listed or contains no readable process.
+func (c *ProcessCollector) readAllPIDs() (map[int]procStat, error) {
 	entries, err := os.ReadDir(c.procRoot)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	result := make(map[int]procStat)
@@ -189,7 +212,10 @@ func (c *ProcessCollector) readAllPIDs() map[int]procStat {
 		}
 		result[pid] = ps
 	}
-	return result
+	if len(result) == 0 {
+		return nil, fmt.Errorf("no readable processes in %s", c.procRoot)
+	}
+	return result, nil
 }
 
 func (c *ProcessCollector) readProcPID(pid int) (procStat, error) {

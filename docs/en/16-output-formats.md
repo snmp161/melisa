@@ -41,7 +41,7 @@ The public report format is versioned as `1.1.0`. Its canonical machine-readable
 - [Report JSON Schema 1.1.0](../schema/report-1.1.0.schema.json)
 - [Sanitized example report](../../testdata/report_1.1.0.json)
 
-The schema describes required fields, optional `omitempty` fields, nested collector data, and summary objects. `Result.data` contains one of the documented typed payloads or `null`; BCC results commonly use `null` because their measurements are stored in `histograms`, `events`, or `stacks`. Fields such as `metadata.focus_areas`, `metadata.capabilities`, and `summary.anomalies` can also be `null` when their Go slices are nil.
+The schema describes required fields, optional `omitempty` fields, nested collector data, and summary objects. `Result.data` contains one of the documented typed payloads or `null`; BCC results commonly use `null` because their measurements are stored in `histograms`, `events`, or `stacks`. A collector that failed also has `data: null`, with the reason in `errors` (see Chapter 15, *Collector Failures*). Fields such as `metadata.focus_areas`, `metadata.capabilities`, and `summary.anomalies` can also be `null` when their Go slices are nil.
 
 Ordinary unprivileged tests compile the schema and validate both the captured example and output written by `WriteJSON`. Collection itself does not perform runtime schema validation, so schema validation remains optional for consumers and does not change partial-report behavior.
 

@@ -5,6 +5,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -46,7 +47,10 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	data := &model.NetworkData{}
 
 	// Two-point sampling for rates: first sample before interval
-	ifaces1 := c.parseNetDev()
+	ifaces1, err := c.parseNetDev()
+	if err != nil {
+		return nil, err
+	}
 	snmp1 := &model.NetworkData{}
 	c.parseSNMP(snmp1)
 	irqSample1 := c.readNetRxSoftirqs()
@@ -65,7 +69,10 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	}
 
 	// /proc/net/dev — interface statistics (second sample)
-	data.Interfaces = c.parseNetDev()
+	data.Interfaces, err = c.parseNetDev()
+	if err != nil {
+		return nil, err
+	}
 
 	// /proc/net/snmp — TCP + UDP protocol stats (second sample for rate)
 	c.parseSNMP(data)
@@ -218,10 +225,15 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	}, nil
 }
 
-func (c *NetworkCollector) parseNetDev() []model.NetworkInterface {
-	f, err := os.Open(filepath.Join(c.procRoot, "net", "dev"))
+// parseNetDev reads interface counters from /proc/net/dev. It returns an
+// error when the file cannot be read or lists no valid interface: every
+// network namespace has at least the loopback interface. Malformed lines
+// are skipped.
+func (c *NetworkCollector) parseNetDev() ([]model.NetworkInterface, error) {
+	path := filepath.Join(c.procRoot, "net", "dev")
+	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
@@ -246,28 +258,39 @@ func (c *NetworkCollector) parseNetDev() []model.NetworkInterface {
 			continue
 		}
 
-		rxBytes, _ := strconv.ParseInt(fields[0], 10, 64)
-		rxPackets, _ := strconv.ParseInt(fields[1], 10, 64)
-		rxErrors, _ := strconv.ParseInt(fields[2], 10, 64)
-		rxDropped, _ := strconv.ParseInt(fields[3], 10, 64)
-		txBytes, _ := strconv.ParseInt(fields[8], 10, 64)
-		txPackets, _ := strconv.ParseInt(fields[9], 10, 64)
-		txErrors, _ := strconv.ParseInt(fields[10], 10, 64)
-		txDropped, _ := strconv.ParseInt(fields[11], 10, 64)
+		var v [12]int64
+		valid := true
+		for _, i := range []int{0, 1, 2, 3, 8, 9, 10, 11} {
+			n, err := strconv.ParseInt(fields[i], 10, 64)
+			if err != nil {
+				valid = false
+				break
+			}
+			v[i] = n
+		}
+		if !valid {
+			continue
+		}
 
 		ifaces = append(ifaces, model.NetworkInterface{
 			Name:      name,
-			RxBytes:   rxBytes,
-			RxPackets: rxPackets,
-			RxErrors:  rxErrors,
-			RxDropped: rxDropped,
-			TxBytes:   txBytes,
-			TxPackets: txPackets,
-			TxErrors:  txErrors,
-			TxDropped: txDropped,
+			RxBytes:   v[0],
+			RxPackets: v[1],
+			RxErrors:  v[2],
+			RxDropped: v[3],
+			TxBytes:   v[8],
+			TxPackets: v[9],
+			TxErrors:  v[10],
+			TxDropped: v[11],
 		})
 	}
-	return ifaces
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(ifaces) == 0 {
+		return nil, fmt.Errorf("parse %s: no interfaces", path)
+	}
+	return ifaces, nil
 }
 
 // parseSNMP reads both TCP and UDP stats from /proc/net/snmp in a single pass.

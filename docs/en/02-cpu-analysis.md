@@ -91,7 +91,10 @@ func (c *CPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
     startTime := time.Now()
 
     // First sample
-    sample1, perCPU1, ctxSw1 := c.readProcStat()
+    sample1, perCPU1, ctxSw1, err := c.readProcStat()
+    if err != nil {
+        return nil, err  // /proc/stat unreadable or malformed
+    }
 
     // Wait for interval (default 1 second)
     interval := cfg.SampleInterval
@@ -105,10 +108,16 @@ func (c *CPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
     }
 
     // Second sample
-    sample2, perCPU2, ctxSw2 := c.readProcStat()
+    sample2, perCPU2, ctxSw2, err := c.readProcStat()
+    if err != nil {
+        return nil, err
+    }
 
-    // Compute deltas
-    data := c.computeDelta(sample1, sample2)
+    // Compute deltas; an error means the counters did not advance
+    data, err := c.computeDelta(sample1, sample2)
+    if err != nil {
+        return nil, err
+    }
     // ... context switches, load avg, per-CPU, scheduler params ...
 }
 ```
@@ -121,29 +130,34 @@ func (c *CPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 
 3. **Configurable interval**: The `CollectConfig.SampleInterval` defaults to 1 second, but can be extended for more accurate measurements.
 
+4. **No data is an error, not zeros**: if `/proc/stat` cannot be read, its aggregate `cpu` line is missing, truncated, or malformed, or the counters do not advance between samples, `Collect` returns an error. The report then shows the error in `errors` with `data: null`, and no CPU metric, anomaly, or health-score deduction is derived from it. Zero percentages would have read as `IdlePct = 0`, that is, 100% CPU utilization.
+
 ### readProcStat() — Parsing /proc/stat
 
 ```go
-func (c *CPUCollector) readProcStat() (cpuTimes, map[int]cpuTimes, uint64) {
+func (c *CPUCollector) readProcStat() (cpuTimes, map[int]cpuTimes, uint64, error) {
     f, err := os.Open(filepath.Join(c.procRoot, "stat"))
     // ...
     scanner := bufio.NewScanner(f)
     for scanner.Scan() {
         fields := strings.Fields(line)
-        if fields[0] == "cpu" && len(fields) >= 9 {
-            aggregate = parseCPULine(fields)        // Total across all CPUs
+        if fields[0] == "cpu" {
+            aggregate, err = parseCPULine(fields)   // Total across all CPUs
+            if err != nil {
+                return ..., err                     // truncated or malformed
+            }
         } else if strings.HasPrefix(fields[0], "cpu") {
-            cpuNum, _ := strconv.Atoi(strings.TrimPrefix(fields[0], "cpu"))
-            perCPU[cpuNum] = parseCPULine(fields)   // Per-CPU breakdown
+            // Per-CPU breakdown; malformed lines are skipped
         } else if fields[0] == "ctxt" {
             ctxSwitches, _ = strconv.ParseUint(fields[1], 10, 64)
         }
     }
-    return aggregate, perCPU, ctxSwitches
+    // An error if reading failed or there was no aggregate cpu line
+    return aggregate, perCPU, ctxSwitches, nil
 }
 ```
 
-The function returns three values:
+The function returns three values and an error:
 1. **Aggregate** CPU times (across all cores)
 2. **Per-CPU** times (map: CPU number → cpuTimes)
 3. **Context switch count** (total since boot)
@@ -151,22 +165,26 @@ The function returns three values:
 ### parseCPULine() — Extracting Fields
 
 ```go
-func parseCPULine(fields []string) cpuTimes {
-    parse := func(idx int) uint64 {
-        if idx >= len(fields) { return 0 }
-        v, _ := strconv.ParseUint(fields[idx], 10, 64)
-        return v
+func parseCPULine(fields []string) (cpuTimes, error) {
+    if len(fields) < 9 {
+        return cpuTimes{}, fmt.Errorf("%s line has %d values, want at least 8", ...)
+    }
+    var v [8]uint64
+    for i := range v {
+        n, err := strconv.ParseUint(fields[i+1], 10, 64)
+        if err != nil { return cpuTimes{}, err }
+        v[i] = n
     }
     return cpuTimes{
-        user:    parse(1),   // field[1] = user jiffies
-        nice:    parse(2),   // field[2] = nice jiffies
-        system:  parse(3),   // field[3] = system jiffies
-        idle:    parse(4),   // field[4] = idle jiffies
-        iowait:  parse(5),   // field[5] = iowait jiffies
-        irq:     parse(6),   // field[6] = hardware interrupt jiffies
-        softirq: parse(7),   // field[7] = software interrupt jiffies
-        steal:   parse(8),   // field[8] = steal jiffies (VMs)
-    }
+        user:    v[0],   // field[1] = user jiffies
+        nice:    v[1],   // field[2] = nice jiffies
+        system:  v[2],   // field[3] = system jiffies
+        idle:    v[3],   // field[4] = idle jiffies
+        iowait:  v[4],   // field[5] = iowait jiffies
+        irq:     v[5],   // field[6] = hardware interrupt jiffies
+        softirq: v[6],   // field[7] = software interrupt jiffies
+        steal:   v[7],   // field[8] = steal jiffies (VMs)
+    }, nil
 }
 ```
 
@@ -175,20 +193,21 @@ func parseCPULine(fields []string) cpuTimes {
 ### computeDelta() — Percentage Calculation
 
 ```go
-func (c *CPUCollector) computeDelta(before, after cpuTimes) *model.CPUData {
-    totalDelta := float64(after.total() - before.total())
-    if totalDelta == 0 {
-        return &model.CPUData{}  // no CPU time passed (impossible in practice)
+func (c *CPUCollector) computeDelta(before, after cpuTimes) (*model.CPUData, error) {
+    d := after.since(before)  // per-state increase; a decrease counts as zero
+    if d.total() == 0 {
+        return nil, fmt.Errorf("CPU time counters in %s did not advance between samples", ...)
     }
+    total := float64(d.total())
     return &model.CPUData{
-        UserPct:    float64(after.user - before.user + after.nice - before.nice) / totalDelta * 100,
-        SystemPct:  float64(after.system - before.system) / totalDelta * 100,
-        IOWaitPct:  float64(after.iowait - before.iowait) / totalDelta * 100,
-        IdlePct:    float64(after.idle - before.idle) / totalDelta * 100,
-        StealPct:   float64(after.steal - before.steal) / totalDelta * 100,
-        IRQPct:     float64(after.irq - before.irq) / totalDelta * 100,
-        SoftIRQPct: float64(after.softirq - before.softirq) / totalDelta * 100,
-    }
+        UserPct:    float64(d.user+d.nice) / total * 100,
+        SystemPct:  float64(d.system) / total * 100,
+        IOWaitPct:  float64(d.iowait) / total * 100,
+        IdlePct:    float64(d.idle) / total * 100,
+        StealPct:   float64(d.steal) / total * 100,
+        IRQPct:     float64(d.irq) / total * 100,
+        SoftIRQPct: float64(d.softirq) / total * 100,
+    }, nil
 }
 ```
 
@@ -201,6 +220,8 @@ This works because all CPU states are mutually exclusive and exhaustive — they
 
 **Note**: `user` and `nice` are combined into `UserPct`. Both represent user-space code, just at different scheduling priorities.
 
+**Decreasing counters**: proc(5) notes that `iowait` can decrease. `since()` counts a decrease as zero instead of letting the unsigned subtraction wrap around to an absurd percentage.
+
 ### computePerCPUDeltas() — Per-Core Analysis
 
 ```go
@@ -210,12 +231,13 @@ func (c *CPUCollector) computePerCPUDeltas(before, after map[int]cpuTimes) []mod
         beforeTimes, ok := before[cpuNum]
         if !ok { continue }
 
-        totalDelta := float64(afterTimes.total() - beforeTimes.total())
-        if totalDelta == 0 { continue }
+        d := afterTimes.since(beforeTimes)
+        if d.total() == 0 { continue }
+        totalDelta := float64(d.total())
 
         result = append(result, model.PerCPU{
             CPU:       cpuNum,
-            UserPct:   float64(afterTimes.user - beforeTimes.user + ...) / totalDelta * 100,
+            UserPct:   float64(d.user+d.nice) / totalDelta * 100,
             SystemPct: ...,
             IOWaitPct: ...,
             IdlePct:   ...,

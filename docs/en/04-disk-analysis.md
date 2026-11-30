@@ -18,9 +18,9 @@ melisa's `DiskCollector` (`internal/collector/disk.go`) uses two-point sampling 
 
 ```go
 func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
-    sample1 := c.readDiskStats()
+    sample1, err := c.readDiskStats()  // error if /proc/diskstats is unreadable
     // Wait 1 second
-    sample2 := c.readDiskStats()
+    sample2, err := c.readDiskStats()
     // Compute deltas for each device present in both samples
     for name, s2 := range sample2 {
         s1, ok := sample1[name]
