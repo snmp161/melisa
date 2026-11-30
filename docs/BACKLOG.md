@@ -12,6 +12,7 @@ This file tracks the remaining Melisa tasks and their acceptance criteria.
 - Tasks 85–93 come from a coverage review on the same date, which compared every procfs/sysfs path and external command the collectors read against a map of Linux system diagnostics.
 - Tasks 94–99 come from a kernel-compatibility review on 2026-11-28 against commit `b4638fb`. The review host runs kernel 7.0; behavior on other kernels is marked *inferred* where it was not observed.
 - Task 18 (report Tier 1 read failures instead of zero values) was completed on 2026-11-30.
+- Tasks 100 and 101 come from the implementation of task 18 on 2026-11-30. Line references are against commit `8c8cf1d`.
 
 Tasks may be delivered in batches by stage (see *Direction for the next months*). Each task in a batch still needs focused verification, documentation updates where applicable, and a green full CI run before delivery.
 
@@ -29,8 +30,8 @@ Principles:
 
 | Stage | Goal | Tasks |
 |---|---|---|
-| 1, about one month | A trustworthy snapshot | 10, 11, 12, 13, 14, 29, 56, 70, 71, 72, 85, 95, 96; release v0.2.0 afterwards (task 47) |
-| 2, months 1–3 | Operator-grade Tier 1 and safe runs | 73, 74, 75, 76, 77, 78, 79, 80, 82, 86, 87, 88, 89, 91, 94, 97, 98, 99, and 15, 17, 19, 20, 21 |
+| 1, about one month | A trustworthy snapshot | 10, 11, 12, 13, 14, 29, 56, 70, 71, 72, 85, 95, 96, 101; release v0.2.0 afterwards (task 47) |
+| 2, months 1–3 | Operator-grade Tier 1 and safe runs | 73, 74, 75, 76, 77, 78, 79, 80, 82, 86, 87, 88, 89, 91, 94, 97, 98, 99, 100, and 15, 17, 19, 20, 21 |
 | 3, months 3–6 | Native core and integration | 30, 35, 83, 81, 84, 90, 92, 93, and 31, 32, 33 |
 
 - Engineering tasks (CI, refactoring, code quality) run alongside, preferably in the stage that touches the same code.
@@ -311,6 +312,27 @@ Only the final GoReleaser step needs write access.
 - Map NIC discard counters per driver, using the driver name that `ethtool -i` already provides, and record unknown drivers as unavailable (task 95).
 
 **Done when:** tests cover `softnet_stat` with 13 and 15 columns and with offline CPUs, three-zone and five-zone `allocstall`, and driver-specific `ethtool -S` fixtures. Fixtures from task 97 replace the synthetic ones where available.
+
+### 101. Do not present unmeasured resources as healthy
+
+**Size:** S–M
+
+**Evidence:**
+
+- `ComputeHealthScore` (`internal/model/health.go:6`) starts at 100 and deducts only for resources in `summary.resources` and for anomalies. Since task 18, a collector whose primary source failed contributes neither, so a report in which every Tier 1 collector failed has `health_score: 100`. `TestFailedCollectorsAreSkipped` (`internal/model/report_test.go:218`) asserts this value.
+- Nothing in the summary says which resources were measured:
+  - MCP `get_health` returns only `health_score`, `anomalies`, and `load_avg` (`internal/mcp/handlers.go:79`–`84`). After a total collection failure, an AI agent receives a score of 100 and the advice to run a deeper collection only "if score is low";
+  - the AI prompt prints `Health Score: N/100` without coverage (`internal/output/ai_prompt.go:90`);
+  - `melisa diff` reports `health_delta` (`internal/diff/diff.go:58`) as an improvement when the current report measured fewer resources than the baseline (inferred from code).
+
+**Scope:**
+
+- Add resource coverage to the summary, for example `summary.unmeasured` with each core resource (CPU, memory, disk, network) that has no data and the reason from the collector's `errors`. The field is additive (see *Schema change candidates*).
+- Decide how the score reflects unmeasured core resources, for example omit it or mark it as partial when CPU or memory is unmeasured, and document the rule.
+- Show coverage in MCP `get_health`, the AI prompt, and the text summary (task 71). In `melisa diff`, flag resources measured in only one report instead of reporting a health improvement.
+- Update the README health score section and `docs/en/11-anomaly-detection.md` / `docs/ru/11-anomaly-detection.md`.
+
+**Done when:** tests show that a report with failed core collectors is not presented as healthy in the JSON summary, MCP `get_health`, the AI prompt, and `melisa diff`.
 
 ## Priority 2
 
@@ -1203,6 +1225,28 @@ It loads no BPF programs and starts no tools.
 
 **Done when:** the matrix job is green, and a failure shows the kernel version and the verifier log.
 
+### 100. Accept absolute `--cgroup` paths and match cgroups exactly
+
+**Size:** S
+
+**Evidence:**
+
+- `cmd/melisa/main.go:134`–`135` passes the `--cgroup` value unchanged to `TargetCgroups`. The collectors expect a path relative to the cgroup root, as in `/proc/<pid>/cgroup`:
+  - the container collector joins it under `/sys/fs/cgroup` (`internal/collector/container.go:182`), and under `cpu/` and `memory/` on cgroup v1;
+  - the process filter looks for it as a substring of `/proc/<pid>/cgroup` (`internal/collector/process.go:276`).
+- An absolute path such as `/sys/fs/cgroup/system.slice/nginx.service`, which README and the quickstart showed until 2026-11-30, therefore resolves to `/sys/fs/cgroup/sys/fs/cgroup/...` and matches no process. Since task 18, the container collector reports this as an error; before, it reported zero usage. The examples now use the relative form.
+- The substring match has no path boundary, so `/system.slice/app` also matches `/system.slice/app-worker.service` (inferred from code).
+- `docs/en/17-appendix.md:96` documents a `--cgroups strings` flag that does not exist; the flag is `--cgroup`.
+
+**Scope:**
+
+- Normalize `--cgroup` once in the CLI. Accept a path relative to the cgroup root, or an absolute path under the cgroup mount (`/sys/fs/cgroup/PATH` on v2, `/sys/fs/cgroup/<controller>/PATH` on v1), and convert it to the relative form.
+- Reject `..` components and paths outside the cgroup mount with an actionable error.
+- Match processes by the exact cgroup path or a descendant on a `/` boundary.
+- Fix the flag name in the EN appendix, and show both accepted forms in README and the EN/RU quickstart.
+
+**Done when:** table tests cover relative, absolute v2, absolute v1, trailing-slash, `..`, and shared-prefix sibling paths for both the container collector and the process filter.
+
 ## Priority 3
 
 ### 25. Harden the BCC subprocess environment and binary checks
@@ -1984,7 +2028,8 @@ These changes affect the public JSON report, so AGENTS.md requires explicit appr
   - applied rule overrides (task 80);
   - reviewable recommendation fields (task 81);
   - new fields from the coverage tasks 85–93;
-  - per-source availability (task 95).
+  - per-source availability (task 95);
+  - coverage of core resources in the summary (task 101).
 - Absolute event timestamps. BCC events carry local `HH:MM:SS`, and the native collector formats `15:04:05` without a date or time zone, so correlating events with logs and metrics is error-prone. An RFC 3339 UTC timestamp with milliseconds would fix this.
 
 ## Repository settings applied on 2026-11-27
