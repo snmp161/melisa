@@ -5,6 +5,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -107,8 +108,11 @@ func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) {
 		}
 		key := strings.TrimSpace(parts[0])
 		valStr := strings.TrimSpace(parts[1])
-		valStr = strings.TrimSuffix(valStr, " kB")
-		val, _ := strconv.ParseInt(strings.TrimSpace(valStr), 10, 64)
+		valStr = strings.TrimSpace(strings.TrimSuffix(valStr, " kB"))
+		val, err := strconv.ParseInt(valStr, 10, 64)
+		if err != nil || val < 0 || val > math.MaxInt64/1024 {
+			continue // malformed or out-of-range value
+		}
 		valBytes := val * 1024 // kB to bytes
 
 		switch key {
@@ -128,10 +132,16 @@ func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) {
 			data.SwapUsedBytes = data.SwapTotalBytes - valBytes
 		case "Dirty":
 			data.DirtyBytes = valBytes
+		// HugePages_* are page counts without a kB suffix. Parse them as int
+		// directly so a value that does not fit is rejected, not truncated.
 		case "HugePages_Total":
-			data.HugePagesTotal = int(val) // no kB suffix
+			if n, err := strconv.Atoi(valStr); err == nil {
+				data.HugePagesTotal = n
+			}
 		case "HugePages_Free":
-			data.HugePagesFree = int(val)
+			if n, err := strconv.Atoi(valStr); err == nil {
+				data.HugePagesFree = n
+			}
 		}
 	}
 }

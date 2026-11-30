@@ -8,8 +8,8 @@ melisa's `DiskCollector` (`internal/collector/disk.go`) uses two-point sampling 
 
 ## Source File: disk.go
 
-- **Lines**: 174
-- **Functions**: 6
+- **Lines**: 287
+- **Functions**: 14
 - **Data Sources**: `/proc/diskstats`, `/sys/block/*/queue/`
 
 ## Function Walkthrough
@@ -21,18 +21,15 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
     sample1 := c.readDiskStats()
     // Wait 1 second
     sample2 := c.readDiskStats()
-    // Compute deltas for each device
+    // Compute deltas for each device present in both samples
     for name, s2 := range sample2 {
         s1, ok := sample1[name]
-        dev := model.DiskDevice{
-            Name:         name,
-            ReadOps:      int64(s2.readOps - s1.readOps),
-            WriteOps:     int64(s2.writeOps - s1.writeOps),
-            ReadBytes:    int64(s2.readBytes - s1.readBytes),
-            WriteBytes:   int64(s2.writeBytes - s1.writeBytes),
-            IOInProgress: int64(s2.ioInProg),
-            IOTimeMs:     int64(s2.ioTimeMs - s1.ioTimeMs),
-            WeightedIOMs: int64(s2.wIOTimeMs - s1.wIOTimeMs),
+        if !ok {
+            continue
+        }
+        dev, ok := diskDelta(name, s1, s2) // false after a counter reset
+        if !ok {
+            continue
         }
         // Enrich with sysfs data
         dev.Scheduler = c.readScheduler(basePath)
@@ -51,17 +48,31 @@ func (c *DiskCollector) readDiskStats() map[string]diskStatsRaw {
     // Fields: major minor name reads_completed reads_merged sectors_read
     //         time_reading writes_completed writes_merged sectors_written
     //         time_writing ios_in_progress time_doing_io weighted_time_io
-    readOps, _ := strconv.ParseUint(fields[3], 10, 64)
-    readSectors, _ := strconv.ParseUint(fields[5], 10, 64)
-    // ...
-    result[name] = diskStatsRaw{
-        readBytes:  readSectors * 512,   // sectors are always 512 bytes
-        // ...
+    s, err := parseDiskStatsFields(fields)
+    if err != nil {
+        continue // malformed or out-of-range line
     }
+    result[name] = s
+}
+
+func parseDiskStatsFields(fields []string) (diskStatsRaw, error) {
+    // Operation and sector counts are unsigned long in the kernel
+    readOps, err := strconv.ParseUint(fields[3], 10, 64)
+    // Time fields and the in-flight count are unsigned int
+    ioTimeMs, err := strconv.ParseUint(fields[12], 10, 32)
+    // ...
 }
 ```
 
-**The 512-byte sector convention**: Regardless of the actual disk sector size (512 or 4096 bytes), `/proc/diskstats` always counts in 512-byte sectors. This is a Linux convention.
+**The 512-byte sector convention**: Regardless of the actual disk sector size (512 or 4096 bytes), `/proc/diskstats` always counts in 512-byte sectors. This is a Linux convention. `diskDelta()` converts sector deltas to bytes.
+
+### diskDelta() — Counter Resets and Wraparound
+
+The kernel prints operation and sector counts as `unsigned long`, and the time fields and in-flight count as `unsigned int` (`Documentation/admin-guide/iostats.rst`). `diskDelta()` handles both kinds:
+
+- **Time fields wrap at 2^32 ms.** `time_doing_io` wraps after about 49.7 days of busy time. `weighted_time_io` wraps much sooner on a deep queue: with 32 requests in flight on average, in about 1.5 days. The collector keeps these fields as `uint32`, so the subtraction yields the elapsed time across a wrap.
+- **Operation and sector counters reset** on device reattachment or reinitialization. When one of them decreases between the samples, the device is left out of the report, like a device that appears between the samples.
+- **Out-of-range values are rejected.** A line with a value that does not fit its kernel field width is skipped, and a device whose sector increase does not fit in `int64` bytes is left out.
 
 ### readScheduler() — I/O Scheduler Detection
 

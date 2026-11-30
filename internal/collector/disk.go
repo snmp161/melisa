@@ -5,6 +5,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -34,16 +35,24 @@ func (c *DiskCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
+// sectorSize is the unit of the /proc/diskstats sector counters, independent
+// of the device's physical sector size.
+const sectorSize = 512
+
 // diskStatsRaw holds raw fields from /proc/diskstats.
+//
+// The kernel prints operation and sector counts as unsigned long, and the
+// time fields and in-flight count as unsigned int
+// (Documentation/admin-guide/iostats.rst), so the time fields wrap at 2^32.
 type diskStatsRaw struct {
-	name       string
-	readOps    uint64
-	readBytes  uint64 // sectors * 512
-	writeOps   uint64
-	writeBytes uint64
-	ioInProg   uint64
-	ioTimeMs   uint64
-	wIOTimeMs  uint64
+	name         string
+	readOps      uint64
+	readSectors  uint64
+	writeOps     uint64
+	writeSectors uint64
+	ioInProg     uint32
+	ioTimeMs     uint32
+	wIOTimeMs    uint32
 }
 
 func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
@@ -72,15 +81,9 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 			continue
 		}
 
-		dev := model.DiskDevice{
-			Name:         name,
-			ReadOps:      int64(s2.readOps - s1.readOps),
-			WriteOps:     int64(s2.writeOps - s1.writeOps),
-			ReadBytes:    int64(s2.readBytes - s1.readBytes),
-			WriteBytes:   int64(s2.writeBytes - s1.writeBytes),
-			IOInProgress: int64(s2.ioInProg),
-			IOTimeMs:     int64(s2.ioTimeMs - s1.ioTimeMs),
-			WeightedIOMs: int64(s2.wIOTimeMs - s1.wIOTimeMs),
+		dev, ok := diskDelta(name, s1, s2)
+		if !ok {
+			continue
 		}
 
 		// Compute average I/O latency (Brendan Gregg, SP ch.9)
@@ -170,26 +173,81 @@ func (c *DiskCollector) readDiskStats() map[string]diskStatsRaw {
 		if isVirtualOrPartition(name) {
 			continue
 		}
-		readOps, _ := strconv.ParseUint(fields[3], 10, 64)
-		readSectors, _ := strconv.ParseUint(fields[5], 10, 64)
-		writeOps, _ := strconv.ParseUint(fields[7], 10, 64)
-		writeSectors, _ := strconv.ParseUint(fields[9], 10, 64)
-		ioInProg, _ := strconv.ParseUint(fields[11], 10, 64)
-		ioTimeMs, _ := strconv.ParseUint(fields[12], 10, 64)
-		wIOTimeMs, _ := strconv.ParseUint(fields[13], 10, 64)
-
-		result[name] = diskStatsRaw{
-			name:       name,
-			readOps:    readOps,
-			readBytes:  readSectors * 512,
-			writeOps:   writeOps,
-			writeBytes: writeSectors * 512,
-			ioInProg:   ioInProg,
-			ioTimeMs:   ioTimeMs,
-			wIOTimeMs:  wIOTimeMs,
+		s, err := parseDiskStatsFields(fields)
+		if err != nil {
+			continue // malformed or out-of-range line
 		}
+		result[name] = s
 	}
 	return result
+}
+
+// parseDiskStatsFields parses the counters the collector uses from one
+// /proc/diskstats line with at least 14 fields. Values that do not fit the
+// kernel's field width are rejected instead of being truncated.
+func parseDiskStatsFields(fields []string) (diskStatsRaw, error) {
+	s := diskStatsRaw{name: fields[2]}
+	for _, f := range []struct {
+		idx int
+		dst *uint64
+	}{{3, &s.readOps}, {5, &s.readSectors}, {7, &s.writeOps}, {9, &s.writeSectors}} {
+		v, err := strconv.ParseUint(fields[f.idx], 10, 64)
+		if err != nil {
+			return diskStatsRaw{}, err
+		}
+		*f.dst = v
+	}
+	for _, f := range []struct {
+		idx int
+		dst *uint32
+	}{{11, &s.ioInProg}, {12, &s.ioTimeMs}, {13, &s.wIOTimeMs}} {
+		v, err := strconv.ParseUint(fields[f.idx], 10, 32)
+		if err != nil {
+			return diskStatsRaw{}, err
+		}
+		*f.dst = uint32(v)
+	}
+	return s, nil
+}
+
+// diskDelta computes per-interval metrics for one device from two samples.
+// It returns false when a cumulative counter decreased or the increase does
+// not fit the report: the kernel resets the counters on device reattachment
+// or reinitialization, and such samples are not comparable.
+func diskDelta(name string, s1, s2 diskStatsRaw) (model.DiskDevice, bool) {
+	readOps, okReadOps := counterDelta(s1.readOps, s2.readOps)
+	writeOps, okWriteOps := counterDelta(s1.writeOps, s2.writeOps)
+	readSectors, okReadSectors := counterDelta(s1.readSectors, s2.readSectors)
+	writeSectors, okWriteSectors := counterDelta(s1.writeSectors, s2.writeSectors)
+	if !okReadOps || !okWriteOps || !okReadSectors || !okWriteSectors ||
+		readSectors > math.MaxInt64/sectorSize || writeSectors > math.MaxInt64/sectorSize {
+		return model.DiskDevice{}, false
+	}
+	return model.DiskDevice{
+		Name:         name,
+		ReadOps:      readOps,
+		WriteOps:     writeOps,
+		ReadBytes:    readSectors * sectorSize,
+		WriteBytes:   writeSectors * sectorSize,
+		IOInProgress: int64(s2.ioInProg),
+		// The time fields are 32-bit and wrap; unsigned 32-bit subtraction
+		// yields the elapsed time across one wrap within the interval.
+		IOTimeMs:     int64(s2.ioTimeMs - s1.ioTimeMs),
+		WeightedIOMs: int64(s2.wIOTimeMs - s1.wIOTimeMs),
+	}, true
+}
+
+// counterDelta returns cur-prev for a cumulative counter, or false when the
+// counter decreased or the increase does not fit in int64.
+func counterDelta(prev, cur uint64) (int64, bool) {
+	if cur < prev {
+		return 0, false
+	}
+	d := cur - prev
+	if d > math.MaxInt64 {
+		return 0, false
+	}
+	return int64(d), true
 }
 
 func (c *DiskCollector) readScheduler(basePath string) string {

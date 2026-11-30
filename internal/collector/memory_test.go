@@ -58,6 +58,49 @@ func TestParseMeminfo(t *testing.T) {
 	}
 }
 
+func TestParseMeminfoMalformedAndOutOfRange(t *testing.T) {
+	root := t.TempDir()
+	// math.MaxInt64/1024 = 9007199254740991 kB is the largest value whose
+	// byte count fits in int64.
+	meminfo := "MemTotal:       16384000 kB\n" +
+		"MemFree:        99999999999999999999 kB\n" + // exceeds int64
+		"MemAvailable:   9007199254740992 kB\n" + // byte count overflows int64
+		"Cached:         -5 kB\n" +
+		"Buffers:        9007199254740991 kB\n" +
+		"SwapTotal:      2048 kB\n" +
+		"SwapFree:       garbage kB\n" +
+		"HugePages_Total:   99999999999999999999\n" +
+		"HugePages_Free:    16\n"
+	if err := os.WriteFile(filepath.Join(root, "meminfo"), []byte(meminfo), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	data := &model.MemoryData{}
+	NewMemoryCollector(root, testSysRoot).parseMeminfo(data)
+
+	tests := []struct {
+		name string
+		got  int64
+		want int64
+	}{
+		{"TotalBytes", data.TotalBytes, 16384000 * 1024},
+		{"FreeBytes", data.FreeBytes, 0},
+		{"AvailableBytes", data.AvailableBytes, 0},
+		{"CachedBytes", data.CachedBytes, 0},
+		{"BuffersBytes", data.BuffersBytes, 9007199254740991 * 1024},
+		{"SwapTotalBytes", data.SwapTotalBytes, 2048 * 1024},
+		// A malformed SwapFree must not be read as zero free swap.
+		{"SwapUsedBytes", data.SwapUsedBytes, 0},
+		{"HugePagesTotal", int64(data.HugePagesTotal), 0},
+		{"HugePagesFree", int64(data.HugePagesFree), 16},
+	}
+	for _, tt := range tests {
+		if tt.got != tt.want {
+			t.Errorf("%s = %d, want %d", tt.name, tt.got, tt.want)
+		}
+	}
+}
+
 func TestParseMeminfoMissingFile(t *testing.T) {
 	mc := NewMemoryCollector("/nonexistent/proc", testSysRoot)
 	data := &model.MemoryData{}
