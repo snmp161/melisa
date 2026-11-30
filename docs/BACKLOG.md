@@ -418,17 +418,15 @@ Only the final GoReleaser step needs write access.
 
 - `internal/collector/cpu.go:161` returns an empty `CPUData` when the total delta is zero, which also happens when `/proc/stat` cannot be read. The resulting `IdlePct = 0` produces 100% CPU utilization, a critical `cpu_utilization` anomaly, and a large health-score deduction.
 - `readProcStat`, `readDiskStats`, and similar helpers return zero values or `nil` on errors, and `Collect` reports success without `errors`. AGENTS.md forbids hiding failures behind empty successful results.
-- The first CodeQL run (2026-11-27) opened three `go/incorrect-integer-conversion` alerts: `internal/collector/disk.go:81`, `internal/collector/memory.go:132`, and `internal/collector/memory.go:134`.
-  - The memory conversions are harmless on the 64-bit release targets.
-  - The disk deltas at `disk.go:77`–`83` subtract `uint64` counters without checking that they did not decrease. A counter reset or a replaced device therefore produces huge values.
-- `gosec` rule G115 reports 14 unchecked integer conversions in non-test code, the same class as the CodeQL alerts.
+- CodeQL alerts #1–#3 (`go/incorrect-integer-conversion` in the disk and memory collectors) were resolved on 2026-11-30. The disk collector now handles 32-bit wraparound of the `/proc/diskstats` time fields and resets of the cumulative counters, and both collectors reject out-of-range values.
+- As of 2026-11-30, `gosec` rule G115 still reports three unchecked integer conversions in non-test code: `internal/collector/ebpf_tcpretrans.go:150`–`151` and `internal/observer/overhead.go:108`.
 - `GPUCollector.Collect` returns `nil, nil` when nothing is detected (`internal/collector/gpu.go:50`, reported by `nilnil`), so the collector silently disappears from the report.
 
 **Scope:**
 
 - Return an error, or add a `Result.Errors` entry, when a collector's primary source is unreadable or malformed.
 - Treat zero-delta or missing samples as "no data". Make USE metrics and anomaly evaluators skip missing data.
-- Handle counter decreases and out-of-range values without unsigned underflow or unchecked narrowing, and resolve CodeQL alerts #1–#3.
+- Resolve the remaining G115 conversions without unchecked narrowing.
 - Test missing, unreadable, truncated, and static (zero-delta) inputs with `ProcRoot`/`SysRoot` in `t.TempDir()`.
 
 **Done when:** no Tier 1 collector reports success with metrics derived from missing data, the tests above pass without root, and CodeQL, `gosec` G115, and `nilnil` report nothing for these files.
@@ -2019,7 +2017,7 @@ These settings were changed with `gh` from the maintainer's account. They are re
   - head branches deleted on merge;
   - auto-merge allowed;
   - update-branch suggestions enabled.
-- CodeQL default setup enabled for Actions, Go, and Python. The first run succeeded and opened three alerts, which task 18 tracks.
+- CodeQL default setup enabled for Actions, Go, and Python. The first run succeeded and opened three alerts, which were resolved on 2026-11-30 (task 18).
 - Tag rulesets:
   - `Release tags: admin-only creation`: only repository admins can create `refs/tags/v*`;
   - `Release tags: immutable`: `v*` tags cannot be updated or deleted, and nobody can bypass this. If a broken tag must be removed, disable the ruleset temporarily.

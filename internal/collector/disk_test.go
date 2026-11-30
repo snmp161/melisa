@@ -2,6 +2,8 @@ package collector
 
 import (
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/snmp161/melisa/internal/model"
@@ -106,14 +108,14 @@ func TestReadDiskStats(t *testing.T) {
 	if sda.readOps != 50000 {
 		t.Errorf("sda readOps = %d, want 50000", sda.readOps)
 	}
-	if sda.readBytes != 2000000*512 {
-		t.Errorf("sda readBytes = %d, want %d", sda.readBytes, uint64(2000000*512))
+	if sda.readSectors != 2000000 {
+		t.Errorf("sda readSectors = %d, want 2000000", sda.readSectors)
 	}
 	if sda.writeOps != 30000 {
 		t.Errorf("sda writeOps = %d, want 30000", sda.writeOps)
 	}
-	if sda.writeBytes != 1500000*512 {
-		t.Errorf("sda writeBytes = %d, want %d", sda.writeBytes, uint64(1500000*512))
+	if sda.writeSectors != 1500000 {
+		t.Errorf("sda writeSectors = %d, want 1500000", sda.writeSectors)
 	}
 	if sda.ioInProg != 0 {
 		t.Errorf("sda ioInProg = %d, want 0", sda.ioInProg)
@@ -131,14 +133,14 @@ func TestReadDiskStats(t *testing.T) {
 	if nvme.readOps != 100000 {
 		t.Errorf("nvme0n1 readOps = %d, want 100000", nvme.readOps)
 	}
-	if nvme.readBytes != 4000000*512 {
-		t.Errorf("nvme0n1 readBytes = %d, want %d", nvme.readBytes, uint64(4000000*512))
+	if nvme.readSectors != 4000000 {
+		t.Errorf("nvme0n1 readSectors = %d, want 4000000", nvme.readSectors)
 	}
 	if nvme.writeOps != 80000 {
 		t.Errorf("nvme0n1 writeOps = %d, want 80000", nvme.writeOps)
 	}
-	if nvme.writeBytes != 3200000*512 {
-		t.Errorf("nvme0n1 writeBytes = %d, want %d", nvme.writeBytes, uint64(3200000*512))
+	if nvme.writeSectors != 3200000 {
+		t.Errorf("nvme0n1 writeSectors = %d, want 3200000", nvme.writeSectors)
 	}
 	if nvme.ioInProg != 5 {
 		t.Errorf("nvme0n1 ioInProg = %d, want 5", nvme.ioInProg)
@@ -157,6 +159,127 @@ func TestReadDiskStats_MissingFile(t *testing.T) {
 
 	if stats != nil {
 		t.Errorf("expected nil for missing procfs, got %v", stats)
+	}
+}
+
+func TestReadDiskStats_MalformedLines(t *testing.T) {
+	root := t.TempDir()
+	diskstats := "   8       0 sda 50000 1000 2000000 25000 30000 500 1500000 15000 0 20000 40000\n" +
+		"   8      16 sdb x 0 0 0 0 0 0 0 0 0 0\n" +
+		// I/Os in progress is an unsigned int in the kernel.
+		"   8      32 sdc 1 0 1 0 1 0 1 0 4294967296 0 0\n" +
+		"   8      48 sdd 1 0 1 0 1 0 1 0 0 0 -1\n" +
+		// Operation counters are unsigned long.
+		"   8      64 sde 18446744073709551616 0 0 0 0 0 0 0 0 0 0\n" +
+		"   8      80 sdf 1 2 3\n"
+	if err := os.WriteFile(filepath.Join(root, "diskstats"), []byte(diskstats), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stats := NewDiskCollector(root, testSysRoot).readDiskStats()
+	if len(stats) != 1 {
+		t.Fatalf("got devices %v, want only sda", stats)
+	}
+	if sda, ok := stats["sda"]; !ok || sda.readOps != 50000 || sda.wIOTimeMs != 40000 {
+		t.Errorf("sda = %+v, ok = %v; want readOps 50000 and wIOTimeMs 40000", sda, ok)
+	}
+}
+
+func TestDiskDelta(t *testing.T) {
+	base := diskStatsRaw{
+		readOps: 100, readSectors: 1000, writeOps: 50, writeSectors: 400,
+		ioTimeMs: 1000, wIOTimeMs: 2000,
+	}
+	with := func(f func(*diskStatsRaw)) diskStatsRaw {
+		s := base
+		f(&s)
+		return s
+	}
+
+	tests := []struct {
+		name   string
+		s1, s2 diskStatsRaw
+		want   model.DiskDevice
+		wantOK bool
+	}{
+		{
+			name: "steady increase",
+			s1:   base,
+			s2: diskStatsRaw{
+				readOps: 150, readSectors: 1200, writeOps: 70, writeSectors: 500,
+				ioInProg: 3, ioTimeMs: 1500, wIOTimeMs: 2600,
+			},
+			want: model.DiskDevice{
+				Name: "sda", ReadOps: 50, WriteOps: 20, ReadBytes: 200 * 512, WriteBytes: 100 * 512,
+				IOInProgress: 3, IOTimeMs: 500, WeightedIOMs: 600,
+			},
+			wantOK: true,
+		},
+		{
+			// The kernel prints the time fields as unsigned int; weighted
+			// time wraps within days on a busy device.
+			name:   "time fields wrap at 2^32",
+			s1:     with(func(s *diskStatsRaw) { s.ioTimeMs = math.MaxUint32 - 99; s.wIOTimeMs = math.MaxUint32 - 9 }),
+			s2:     with(func(s *diskStatsRaw) { s.ioTimeMs = 400; s.wIOTimeMs = 90 }),
+			want:   model.DiskDevice{Name: "sda", IOTimeMs: 500, WeightedIOMs: 100},
+			wantOK: true,
+		},
+		{
+			name:   "in-flight at unsigned int maximum",
+			s1:     base,
+			s2:     with(func(s *diskStatsRaw) { s.ioInProg = math.MaxUint32 }),
+			want:   model.DiskDevice{Name: "sda", IOInProgress: math.MaxUint32},
+			wantOK: true,
+		},
+		{
+			name:   "largest sector increase that fits in int64 bytes",
+			s1:     with(func(s *diskStatsRaw) { s.readSectors = 0 }),
+			s2:     with(func(s *diskStatsRaw) { s.readSectors = math.MaxInt64 / 512 }),
+			want:   model.DiskDevice{Name: "sda", ReadBytes: math.MaxInt64 / 512 * 512},
+			wantOK: true,
+		},
+		{
+			name: "read ops reset after device reattachment",
+			s1:   base,
+			s2:   with(func(s *diskStatsRaw) { s.readOps = 10 }),
+		},
+		{
+			name: "write ops reset",
+			s1:   base,
+			s2:   with(func(s *diskStatsRaw) { s.writeOps = 0 }),
+		},
+		{
+			name: "read sectors reset",
+			s1:   base,
+			s2:   with(func(s *diskStatsRaw) { s.readSectors = 999 }),
+		},
+		{
+			name: "write sectors reset",
+			s1:   base,
+			s2:   with(func(s *diskStatsRaw) { s.writeSectors = 0 }),
+		},
+		{
+			name: "sector increase overflows int64 bytes",
+			s1:   with(func(s *diskStatsRaw) { s.writeSectors = 0 }),
+			s2:   with(func(s *diskStatsRaw) { s.writeSectors = math.MaxInt64/512 + 1 }),
+		},
+		{
+			name: "op increase exceeds int64",
+			s1:   with(func(s *diskStatsRaw) { s.readOps = 0 }),
+			s2:   with(func(s *diskStatsRaw) { s.readOps = math.MaxUint64 }),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := diskDelta("sda", tt.s1, tt.s2)
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v (device %+v)", ok, tt.wantOK, got)
+			}
+			if got != tt.want {
+				t.Errorf("diskDelta = %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 
