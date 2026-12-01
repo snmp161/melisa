@@ -196,6 +196,6 @@ linters:
           - noctx
 
 issues:
-  new-from-merge-base: main
+  new-from-merge-base: origin/main
   max-issues-per-linter: 0
   max-same-issues: 0

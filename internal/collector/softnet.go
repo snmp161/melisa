@@ -32,7 +32,10 @@ func (c *NetworkCollector) parseSoftnetStat() ([]report.SoftnetStats, sourceErro
 		cpu := line
 		switch {
 		case len(fields) >= 15:
-			parsed, err := strconv.ParseInt(fields[12], 16, 64)
+			parsed, err := strconv.ParseInt(fields[12], 16, 32)
+			if err == nil && parsed < 0 {
+				err = errors.New("negative CPU ID")
+			}
 			if err != nil {
 				resultErrors.add(procfs.NewMalformedError(path, err))
 				line++

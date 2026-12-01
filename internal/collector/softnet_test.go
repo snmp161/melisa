@@ -23,6 +23,36 @@ func TestParseSoftnetStatUsesCPUColumn(t *testing.T) {
 	}
 }
 
+func TestParseSoftnetStatRejectsInvalidCPUColumn(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		cpu  string
+		want string
+	}{
+		{name: "negative", cpu: "-0000001", want: "negative CPU ID"},
+		{name: "signed 32-bit overflow", cpu: "80000000", want: "value out of range"},
+		{name: "invalid", cpu: "not-a-cpu", want: "invalid syntax"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fields := make([]string, 15)
+			for i := range fields {
+				fields[i] = "00000000"
+			}
+			fields[12] = test.cpu
+			procRoot := t.TempDir()
+			writeCollectorFixture(t, procRoot, "net/softnet_stat", strings.Join(fields, " ")+"\n")
+			collector := NewNetworkCollector(procRoot, t.TempDir(), &mockCommandRunner{})
+			stats, resultErrors := collector.parseSoftnetStat()
+			if len(stats) != 0 {
+				t.Fatalf("stats = %+v, want invalid row rejected", stats)
+			}
+			if len(resultErrors) != 1 || !strings.Contains(resultErrors[0], test.want) {
+				t.Fatalf("errors = %v, want substring %q", resultErrors, test.want)
+			}
+		})
+	}
+}
+
 func TestParseSoftnetStatRejectsLineOrderWithOfflineCPUs(t *testing.T) {
 	procRoot := t.TempDir()
 	sysRoot := t.TempDir()
