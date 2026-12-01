@@ -1,16 +1,16 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // --- helpers ---------------------------------------------------------------
@@ -48,7 +48,7 @@ func writeFDs(t *testing.T, root string, pid, n int) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		path := filepath.Join(dir, fmt.Sprintf("%d", i))
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
 			t.Fatal(err)
@@ -151,7 +151,7 @@ func TestProcessTopByCPU_SortRegression(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data, ok := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
 	if !ok {
 		t.Fatalf("unexpected data type: %T", result.Data)
 	}
@@ -191,13 +191,11 @@ func TestProcessTopByCPU_SortRegression(t *testing.T) {
 	}
 
 	// Verify the slices are independent: sorting one must not affect the other.
-	cpuSnapshot := make([]model.ProcessInfo, len(data.TopByCPU))
+	cpuSnapshot := make([]report.ProcessInfo, len(data.TopByCPU))
 	copy(cpuSnapshot, data.TopByCPU)
 
 	// Re-sort TopByMem by PID (a dummy sort to mutate the slice)
-	sort.Slice(data.TopByMem, func(i, j int) bool {
-		return data.TopByMem[i].PID < data.TopByMem[j].PID
-	})
+	slices.SortFunc(data.TopByMem, func(a, b report.ProcessInfo) int { return cmp.Compare(a.PID, b.PID) })
 
 	// TopByCPU must be unchanged
 	for i := range data.TopByCPU {
@@ -378,7 +376,7 @@ func TestProcessCollector_StateCounting(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data, ok := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
 	if !ok {
 		t.Fatalf("unexpected data type: %T", result.Data)
 	}
@@ -424,7 +422,7 @@ func TestProcessCollector_PIDFilter(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data, ok := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
 	if !ok {
 		t.Fatalf("unexpected data type: %T", result.Data)
 	}
@@ -471,7 +469,10 @@ func TestProcessCollector_MultiplePIDFilter(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
+	if !ok {
+		t.Fatalf("data type = %T, want *report.ProcessData", result.Data)
+	}
 
 	// Should have only PIDs 100 and 300 in the lists
 	pids := map[int]bool{}
@@ -520,7 +521,10 @@ func TestProcessCollector_CgroupFilter(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
+	if !ok {
+		t.Fatalf("data type = %T, want *report.ProcessData", result.Data)
+	}
 
 	// Total counts all processes
 	if data.Total != 3 {
@@ -556,7 +560,10 @@ func TestProcessCollector_NoPIDFilter(t *testing.T) {
 		t.Fatalf("Collect() error: %v", err)
 	}
 
-	data := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
+	if !ok {
+		t.Fatalf("data type = %T, want *report.ProcessData", result.Data)
+	}
 	if len(data.TopByCPU) != 2 {
 		t.Errorf("TopByCPU len = %d, want 2 (no filter)", len(data.TopByCPU))
 	}
@@ -671,7 +678,7 @@ func TestProcessCollect_MissingMeminfo(t *testing.T) {
 		t.Fatalf("Collect: %v", err)
 	}
 	// The process list is still valid; only mem_pct cannot be computed.
-	data, ok := result.Data.(*model.ProcessData)
+	data, ok := result.Data.(*report.ProcessData)
 	if !ok || data.Total != 1 {
 		t.Fatalf("data = %+v, want one process", result.Data)
 	}

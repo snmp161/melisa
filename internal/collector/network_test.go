@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/procfs"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 // mockCommandRunner fakes external command execution for testing.
@@ -32,7 +33,7 @@ func (m *mockCommandRunner) Run(ctx context.Context, name string, args ...string
 // ---------- parseNetDev ----------
 
 func TestParseNetDev(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
 	ifaces, err := c.parseNetDev()
 	if err != nil {
 		t.Fatalf("parseNetDev: %v", err)
@@ -43,7 +44,7 @@ func TestParseNetDev(t *testing.T) {
 	}
 
 	// Build a map for lookup by name.
-	ifaceMap := make(map[string]model.NetworkInterface, len(ifaces))
+	ifaceMap := make(map[string]report.NetworkInterface, len(ifaces))
 	for _, iface := range ifaces {
 		ifaceMap[iface.Name] = iface
 	}
@@ -104,7 +105,7 @@ func TestParseNetDev(t *testing.T) {
 }
 
 func TestParseNetDevMissingFile(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
 	if ifaces, err := c.parseNetDev(); err == nil {
 		t.Errorf("parseNetDev with missing file: got %v, want error", ifaces)
 	}
@@ -139,7 +140,7 @@ func TestParseNetDevInvalidSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if ifaces, err := NewNetworkCollector(root).parseNetDev(); err == nil {
+			if ifaces, err := NewNetworkCollector(root, "/sys", &ExecCommandRunner{}).parseNetDev(); err == nil {
 				t.Errorf("parseNetDev = %v, want error", ifaces)
 			}
 		})
@@ -157,7 +158,7 @@ func TestParseNetDevSkipsMalformedLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "net", "dev"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ifaces, err := NewNetworkCollector(root).parseNetDev()
+	ifaces, err := NewNetworkCollector(root, "/sys", &ExecCommandRunner{}).parseNetDev()
 	if err != nil {
 		t.Fatalf("parseNetDev: %v", err)
 	}
@@ -168,7 +169,7 @@ func TestParseNetDevSkipsMalformedLine(t *testing.T) {
 
 func TestNetworkCollectMissingNetDev(t *testing.T) {
 	cfg := CollectConfig{SampleInterval: time.Millisecond}
-	c := NewNetworkCollectorWithRunner(t.TempDir(), &mockCommandRunner{})
+	c := NewNetworkCollector(t.TempDir(), "/sys", &mockCommandRunner{})
 	if result, err := c.Collect(context.Background(), cfg); err == nil {
 		t.Fatalf("Collect: want error without /proc/net/dev, got result %+v", result)
 	}
@@ -177,8 +178,8 @@ func TestNetworkCollectMissingNetDev(t *testing.T) {
 // ---------- parseSNMP ----------
 
 func TestParseSNMP(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseSNMP(data)
 
 	if data.TCP == nil {
@@ -215,8 +216,8 @@ func TestParseSNMP(t *testing.T) {
 }
 
 func TestParseSNMPMissingFile(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseSNMP(data)
 	if data.TCP != nil {
 		t.Errorf("parseSNMP with missing file: got TCP %v, want nil", data.TCP)
@@ -239,10 +240,10 @@ func TestParseSSConnections(t *testing.T) {
 		errors: map[string]error{},
 	}
 
-	c := NewNetworkCollectorWithRunner("../../testdata/proc", mock)
+	c := NewNetworkCollector("../../testdata/proc", "/sys", mock)
 
-	data := &model.NetworkData{
-		TCP: &model.TCPStats{},
+	data := &report.NetworkData{
+		TCP: &report.TCPStats{},
 	}
 	c.parseSSConnections(context.Background(), data)
 
@@ -263,10 +264,10 @@ func TestParseSSConnectionsCommandFailure(t *testing.T) {
 		},
 	}
 
-	c := NewNetworkCollectorWithRunner("../../testdata/proc", mock)
+	c := NewNetworkCollector("../../testdata/proc", "/sys", mock)
 
-	data := &model.NetworkData{
-		TCP: &model.TCPStats{},
+	data := &report.NetworkData{
+		TCP: &report.TCPStats{},
 	}
 	// Should not panic; fields should remain at zero values.
 	c.parseSSConnections(context.Background(), data)
@@ -282,11 +283,11 @@ func TestParseSSConnectionsCommandFailure(t *testing.T) {
 // ---------- TCP retransmit rate calculation ----------
 
 func TestRetransmitRateCalculation(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
 
 	// Two reads from the same static file yield identical counters.
-	d1 := &model.NetworkData{}
-	d2 := &model.NetworkData{}
+	d1 := &report.NetworkData{}
+	d2 := &report.NetworkData{}
 	c.parseSNMP(d1)
 	c.parseSNMP(d2)
 	if d1.TCP == nil || d2.TCP == nil {
@@ -299,10 +300,9 @@ func TestRetransmitRateCalculation(t *testing.T) {
 
 	// Simulate a real delta: snmp1=400, snmp2=500, interval=1s => rate=100.
 	d1.TCP.RetransSegs = 400
-	retransDelta := d2.TCP.RetransSegs - d1.TCP.RetransSegs // 500-400=100
-	if retransDelta < 0 {
-		retransDelta = 0
-	}
+	retransDelta := max(
+		// 500-400=100
+		d2.TCP.RetransSegs-d1.TCP.RetransSegs, 0)
 	intervalSec := 1.0
 	rate := float64(retransDelta) / intervalSec
 	if rate != 100.0 {
@@ -311,10 +311,9 @@ func TestRetransmitRateCalculation(t *testing.T) {
 
 	// Counter-wrap protection: when second sample is smaller, delta is clamped to 0.
 	d1.TCP.RetransSegs = 1000
-	retransDelta = d2.TCP.RetransSegs - d1.TCP.RetransSegs // 500-1000=-500
-	if retransDelta < 0 {
-		retransDelta = 0
-	}
+	retransDelta = max(
+		// 500-1000=-500
+		d2.TCP.RetransSegs-d1.TCP.RetransSegs, 0)
 	rate = float64(retransDelta) / intervalSec
 	if rate != 0.0 {
 		t.Errorf("retransRate with counter wrap = %f, want 0.0", rate)
@@ -322,10 +321,9 @@ func TestRetransmitRateCalculation(t *testing.T) {
 
 	// Zero delta => zero rate.
 	d1.TCP.RetransSegs = 500
-	retransDelta = d2.TCP.RetransSegs - d1.TCP.RetransSegs // 500-500=0
-	if retransDelta < 0 {
-		retransDelta = 0
-	}
+	retransDelta = max(
+		// 500-500=0
+		d2.TCP.RetransSegs-d1.TCP.RetransSegs, 0)
 	rate = float64(retransDelta) / intervalSec
 	if rate != 0.0 {
 		t.Errorf("retransRate with zero delta = %f, want 0.0", rate)
@@ -338,21 +336,21 @@ func TestSysctlReading(t *testing.T) {
 	procRoot := "../../testdata/proc"
 
 	t.Run("congestion_control", func(t *testing.T) {
-		got := readSysctlString(procRoot, "sys/net/ipv4/tcp_congestion_control")
+		got, _ := procfs.ReadSysctlString(procRoot, "sys/net/ipv4/tcp_congestion_control")
 		if got != "cubic" {
 			t.Errorf("tcp_congestion_control = %q, want %q", got, "cubic")
 		}
 	})
 
 	t.Run("tcp_rmem", func(t *testing.T) {
-		got := readSysctlString(procRoot, "sys/net/ipv4/tcp_rmem")
+		got, _ := procfs.ReadSysctlString(procRoot, "sys/net/ipv4/tcp_rmem")
 		if got != "4096\t87380\t6291456" {
 			t.Errorf("tcp_rmem = %q, want %q", got, "4096\t87380\t6291456")
 		}
 	})
 
 	t.Run("tcp_wmem", func(t *testing.T) {
-		got := readSysctlString(procRoot, "sys/net/ipv4/tcp_wmem")
+		got, _ := procfs.ReadSysctlString(procRoot, "sys/net/ipv4/tcp_wmem")
 		// The testdata file content should be trimmed.
 		if got == "" {
 			t.Error("tcp_wmem is empty, expected a value")
@@ -360,35 +358,35 @@ func TestSysctlReading(t *testing.T) {
 	})
 
 	t.Run("somaxconn", func(t *testing.T) {
-		got := readSysctlInt(procRoot, "sys/net/core/somaxconn")
+		got, _ := procfs.ReadSysctlInt(procRoot, "sys/net/core/somaxconn")
 		if got != 4096 {
 			t.Errorf("somaxconn = %d, want 4096", got)
 		}
 	})
 
 	t.Run("tcp_max_syn_backlog", func(t *testing.T) {
-		got := readSysctlInt(procRoot, "sys/net/ipv4/tcp_max_syn_backlog")
+		got, _ := procfs.ReadSysctlInt(procRoot, "sys/net/ipv4/tcp_max_syn_backlog")
 		if got != 4096 {
 			t.Errorf("tcp_max_syn_backlog = %d, want 4096", got)
 		}
 	})
 
 	t.Run("tcp_tw_reuse", func(t *testing.T) {
-		got := readSysctlInt(procRoot, "sys/net/ipv4/tcp_tw_reuse")
+		got, _ := procfs.ReadSysctlInt(procRoot, "sys/net/ipv4/tcp_tw_reuse")
 		if got != 0 {
 			t.Errorf("tcp_tw_reuse = %d, want 0", got)
 		}
 	})
 
 	t.Run("nonexistent_string", func(t *testing.T) {
-		got := readSysctlString(procRoot, "sys/net/ipv4/nonexistent")
+		got, _ := procfs.ReadSysctlString(procRoot, "sys/net/ipv4/nonexistent")
 		if got != "" {
 			t.Errorf("nonexistent sysctl string = %q, want empty", got)
 		}
 	})
 
 	t.Run("nonexistent_int", func(t *testing.T) {
-		got := readSysctlInt(procRoot, "sys/net/ipv4/nonexistent")
+		got, _ := procfs.ReadSysctlInt(procRoot, "sys/net/ipv4/nonexistent")
 		if got != 0 {
 			t.Errorf("nonexistent sysctl int = %d, want 0", got)
 		}
@@ -398,21 +396,21 @@ func TestSysctlReading(t *testing.T) {
 // ---------- NetworkCollector metadata ----------
 
 func TestNetworkCollectorName(t *testing.T) {
-	c := NewNetworkCollector("/proc")
+	c := NewNetworkCollector("/proc", "/sys", &ExecCommandRunner{})
 	if got := c.Name(); got != "network_stats" {
 		t.Errorf("Name() = %q, want %q", got, "network_stats")
 	}
 }
 
 func TestNetworkCollectorCategory(t *testing.T) {
-	c := NewNetworkCollector("/proc")
+	c := NewNetworkCollector("/proc", "/sys", &ExecCommandRunner{})
 	if got := c.Category(); got != "network" {
 		t.Errorf("Category() = %q, want %q", got, "network")
 	}
 }
 
 func TestNetworkCollectorAvailability(t *testing.T) {
-	c := NewNetworkCollector("/proc")
+	c := NewNetworkCollector("/proc", "/sys", &ExecCommandRunner{})
 	avail := c.Available()
 	if avail.Tier != 1 {
 		t.Errorf("Available().Tier = %d, want 1", avail.Tier)
@@ -435,8 +433,8 @@ func TestContainerCategoryRegression(t *testing.T) {
 // ---------- parseConntrack ----------
 
 func TestParseConntrack(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	ct := c.parseConntrack()
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	ct, _ := c.parseConntrack()
 
 	if ct == nil {
 		t.Fatal("parseConntrack returned nil")
@@ -460,8 +458,8 @@ func TestParseConntrack(t *testing.T) {
 }
 
 func TestParseConntrackNotLoaded(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
-	ct := c.parseConntrack()
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
+	ct, _ := c.parseConntrack()
 	if ct != nil {
 		t.Errorf("parseConntrack with missing files: got %v, want nil", ct)
 	}
@@ -470,8 +468,11 @@ func TestParseConntrackNotLoaded(t *testing.T) {
 // ---------- parseSoftnetStat ----------
 
 func TestParseSoftnetStat(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	stats := c.parseSoftnetStat()
+	sysRoot := t.TempDir()
+	writeCollectorFixture(t, sysRoot, "devices/system/cpu/possible", "0-2\n")
+	writeCollectorFixture(t, sysRoot, "devices/system/cpu/online", "0-2\n")
+	c := NewNetworkCollector("../../testdata/proc", sysRoot, &mockCommandRunner{})
+	stats, _ := c.parseSoftnetStat()
 
 	if len(stats) != 3 {
 		t.Fatalf("parseSoftnetStat: got %d CPUs, want 3", len(stats))
@@ -506,8 +507,8 @@ func TestParseSoftnetStat(t *testing.T) {
 }
 
 func TestParseSoftnetStatMissing(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
-	stats := c.parseSoftnetStat()
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
+	stats, _ := c.parseSoftnetStat()
 	if stats != nil {
 		t.Errorf("parseSoftnetStat with missing file: got %v, want nil", stats)
 	}
@@ -516,7 +517,7 @@ func TestParseSoftnetStatMissing(t *testing.T) {
 // ---------- readNetRxSoftirqs ----------
 
 func TestReadNetRxSoftirqs(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
 	counts := c.readNetRxSoftirqs()
 
 	if len(counts) != 3 {
@@ -535,7 +536,7 @@ func TestReadNetRxSoftirqs(t *testing.T) {
 }
 
 func TestReadNetRxSoftirqsMissing(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
 	counts := c.readNetRxSoftirqs()
 	if counts != nil {
 		t.Errorf("readNetRxSoftirqs with missing file: got %v, want nil", counts)
@@ -545,7 +546,7 @@ func TestReadNetRxSoftirqsMissing(t *testing.T) {
 // ---------- computeIRQDistribution ----------
 
 func TestComputeIRQDistribution(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
 	// Use static test data — sample1 slightly less than what's in testdata/proc/softirqs
 	sample1 := []int64{79000, 49500, 29800}
 	dist := c.computeIRQDistribution(sample1)
@@ -566,7 +567,7 @@ func TestComputeIRQDistribution(t *testing.T) {
 }
 
 func TestComputeIRQDistributionNilSample(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
 	dist := c.computeIRQDistribution(nil)
 	if dist != nil {
 		t.Errorf("computeIRQDistribution(nil) = %v, want nil", dist)
@@ -576,8 +577,8 @@ func TestComputeIRQDistributionNilSample(t *testing.T) {
 // ---------- parseNetstat ----------
 
 func TestParseNetstat(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseNetstat(data)
 
 	if data.TCPExt.ListenOverflows != 150 {
@@ -598,8 +599,8 @@ func TestParseNetstat(t *testing.T) {
 }
 
 func TestParseNetstatMissing(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseNetstat(data)
 	// Should not panic; TCPExt should be nil when file is missing.
 	if data.TCPExt != nil {
@@ -610,8 +611,8 @@ func TestParseNetstatMissing(t *testing.T) {
 // ---------- parseRingBuffer ----------
 
 func TestParseRingBuffer(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	iface := &model.NetworkInterface{Name: "eth0"}
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	iface := &report.NetworkInterface{Name: "eth0"}
 
 	output := `Ring parameters for eth0:
 Pre-set maximums:
@@ -636,8 +637,8 @@ TX:		256
 }
 
 func TestParseRingBufferEmpty(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	iface := &model.NetworkInterface{Name: "eth0"}
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	iface := &report.NetworkInterface{Name: "eth0"}
 	c.parseRingBuffer("", iface)
 	if iface.RingRxMax != 0 || iface.RingRxCur != 0 {
 		t.Errorf("parseRingBuffer empty: max=%d, cur=%d, want 0,0", iface.RingRxMax, iface.RingRxCur)
@@ -647,8 +648,8 @@ func TestParseRingBufferEmpty(t *testing.T) {
 // ---------- parseSockstat ----------
 
 func TestParseSockstat(t *testing.T) {
-	c := NewNetworkCollector("../../testdata/proc")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseSockstat(data)
 
 	if data.SocketMem.TCPInUse != 500 {
@@ -666,8 +667,8 @@ func TestParseSockstat(t *testing.T) {
 }
 
 func TestParseSockstatMissing(t *testing.T) {
-	c := NewNetworkCollector("/nonexistent/path")
-	data := &model.NetworkData{}
+	c := NewNetworkCollector("/nonexistent/path", "/sys", &ExecCommandRunner{})
+	data := &report.NetworkData{}
 	c.parseSockstat(data)
 	if data.SocketMem != nil {
 		t.Errorf("SocketMem = %v, want nil (file missing)", data.SocketMem)
@@ -711,14 +712,14 @@ func TestEnrichNICDetails(t *testing.T) {
 		errors: map[string]error{},
 	}
 
-	c := NewNetworkCollectorFull("../../testdata/proc", sysDir, mock)
+	c := NewNetworkCollector("../../testdata/proc", sysDir, mock)
 
-	data := &model.NetworkData{
-		Interfaces: []model.NetworkInterface{
+	data := &report.NetworkData{
+		Interfaces: []report.NetworkInterface{
 			{Name: "eth0"},
 		},
 	}
-	c.enrichNICDetails(context.Background(), data)
+	c.enrichNICDetails(context.Background(), data, &sourceErrors{})
 
 	eth := data.Interfaces[0]
 	if eth.Speed != "10000Mbps" {
@@ -755,17 +756,17 @@ func TestEnrichNICDetails(t *testing.T) {
 
 func TestEnrichNICDetailsSkipsLoopback(t *testing.T) {
 	mock := &mockCommandRunner{outputs: map[string][]byte{}, errors: map[string]error{}}
-	c := NewNetworkCollectorFull("../../testdata/proc", "/nonexistent", mock)
+	c := NewNetworkCollector("../../testdata/proc", "/nonexistent", mock)
 
-	data := &model.NetworkData{
-		Interfaces: []model.NetworkInterface{
+	data := &report.NetworkData{
+		Interfaces: []report.NetworkInterface{
 			{Name: "lo"},
 			{Name: "veth1234"},
 			{Name: "docker0"},
 			{Name: "br-abcd"},
 		},
 	}
-	c.enrichNICDetails(context.Background(), data)
+	c.enrichNICDetails(context.Background(), data, &sourceErrors{})
 
 	// None of these should be enriched
 	for _, iface := range data.Interfaces {
@@ -789,5 +790,14 @@ func TestMockCommandRunnerNotFound(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "command not found") {
 		t.Errorf("error = %q, want to contain 'command not found'", err.Error())
+	}
+}
+
+func TestComputeIRQDistributionSkipsInactiveCPUs(t *testing.T) {
+	collector := NewNetworkCollector("../../testdata/proc", "/sys", &ExecCommandRunner{})
+	sample1 := []int64{79000, 50000, 30000}
+	distribution := collector.computeIRQDistribution(sample1)
+	if len(distribution) != 1 || distribution[0].CPU != 0 || distribution[0].NetRxDelta != 1000 {
+		t.Fatalf("distribution = %+v, want only CPU 0", distribution)
 	}
 }

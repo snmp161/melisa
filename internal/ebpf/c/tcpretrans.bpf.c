@@ -34,7 +34,7 @@ struct {
 } events SEC(".maps");
 
 // Helper to read IPv4/IPv6 from sock_common
-static __always_inline int read_sock_common(struct sock_common *skc, struct event *e) {
+static __noinline int read_sock_common(struct sock_common *skc, struct event *e) {
     e->pid = bpf_get_current_pid_tgid() >> 32;
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
     
@@ -45,9 +45,8 @@ static __always_inline int read_sock_common(struct sock_common *skc, struct even
         e->daddr = BPF_CORE_READ(skc, skc_daddr);
     } else if (family == AF_INET6) {
         e->type = 2;
-        // Simplified: reading only last 32 bits for demo, real implementation needs u128
-        // or just ignore v6 for this simplified demo
-        return 0; 
+        // This event layout carries IPv4 addresses only; skip IPv6 retransmits.
+        return 0;
     } else {
         return 0;
     }

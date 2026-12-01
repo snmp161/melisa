@@ -10,34 +10,27 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
+      - name: Fetch lint base
+        run: git fetch --no-tags origin main:refs/remotes/origin/main
+
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
+          cache: false
 
       - name: Install BPF toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang llvm linux-tools-generic libbpf-dev rpm
-          if ! command -v bpftool >/dev/null 2>&1; then
-            shopt -s nullglob
-            candidates=(/usr/lib/linux-tools/*/bpftool)
-            if [[ ${#candidates[@]} -eq 0 ]]; then
-              echo "bpftool not found after installing linux-tools-generic" >&2
-              exit 1
-            fi
-            sudo ln -sf "${candidates[0]}" /usr/local/bin/bpftool
-          fi
+        run: bash scripts/ci/install-bpf-toolchain.sh --with-rpm
 
       - name: Generate embedded BPF objects
         run: make generate
@@ -49,14 +42,14 @@ jobs:
         run: make check
 
       - name: Check GoReleaser configuration
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "v2.20.2"
           args: check
 
       - name: Build release snapshot
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "v2.20.2"
@@ -66,7 +59,7 @@ jobs:
         run: bash tests/integration/verify_release_artifacts.sh
 
       - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "v2.20.2"

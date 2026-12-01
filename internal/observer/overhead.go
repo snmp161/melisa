@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // OverheadSummary captures melisa's own resource consumption during collection.
@@ -22,19 +24,18 @@ type OverheadSummary struct {
 
 // procSnapshot holds raw values from /proc/[pid]/stat and /proc/[pid]/io.
 type procSnapshot struct {
-	utime          uint64 // in clock ticks
-	stime          uint64
-	rss            int64 // in pages
-	voluntaryCtxSw int64
-	nonvolCtxSw    int64
-	readBytes      int64
-	writeBytes     int64
+	utime      uint64 // in clock ticks
+	stime      uint64
+	rss        int64 // in pages
+	readBytes  int64
+	writeBytes int64
 }
 
 // beforeSnapshot stores the initial readings for delta calculation.
 type beforeSnapshot struct {
-	self     procSnapshot
-	children map[int]procSnapshot
+	self          procSnapshot
+	selfUsage     syscall.Rusage
+	childrenUsage syscall.Rusage
 }
 
 // SnapshotBefore records the current resource usage of melisa and its children.
@@ -43,13 +44,9 @@ func (t *PIDTracker) SnapshotBefore() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	snap := &beforeSnapshot{
-		self:     readProcSnapshot(t.selfPID),
-		children: make(map[int]procSnapshot),
-	}
-	for pid := range t.children {
-		snap.children[pid] = readProcSnapshot(pid)
-	}
+	snap := &beforeSnapshot{self: readProcSnapshot(t.selfPID)}
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &snap.selfUsage)
+	_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &snap.childrenUsage)
 	t.before = snap
 }
 
@@ -63,6 +60,7 @@ func (t *PIDTracker) SnapshotAfter() OverheadSummary {
 		childPIDs = append(childPIDs, pid)
 	}
 	t.mu.RUnlock()
+	slices.Sort(childPIDs)
 
 	summary := OverheadSummary{
 		SelfPID:   t.selfPID,
@@ -73,53 +71,51 @@ func (t *PIDTracker) SnapshotAfter() OverheadSummary {
 		return summary
 	}
 
-	// Self process delta
-	selfNow := readProcSnapshot(t.selfPID)
-	summary.CPUUserMs = ticksToMs(tickIncrease(before.self.utime, selfNow.utime))
-	summary.CPUSystemMs = ticksToMs(tickIncrease(before.self.stime, selfNow.stime))
-	summary.MemoryRSSBytes = selfNow.rss * 4096
-	summary.ContextSwitches = (selfNow.voluntaryCtxSw - before.self.voluntaryCtxSw) +
-		(selfNow.nonvolCtxSw - before.self.nonvolCtxSw)
-	summary.DiskReadBytes = selfNow.readBytes - before.self.readBytes
-	summary.DiskWriteBytes = selfNow.writeBytes - before.self.writeBytes
+	var selfUsage, childrenUsage syscall.Rusage
+	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &selfUsage)
+	_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &childrenUsage)
 
-	// Add children overhead
-	for _, pid := range childPIDs {
-		childNow := readProcSnapshot(pid)
-		beforeChild, ok := before.children[pid]
-		if !ok {
-			// Child started after SnapshotBefore — use its full values
-			beforeChild = procSnapshot{}
-		}
-		summary.CPUUserMs += ticksToMs(tickIncrease(beforeChild.utime, childNow.utime))
-		summary.CPUSystemMs += ticksToMs(tickIncrease(beforeChild.stime, childNow.stime))
-		summary.MemoryRSSBytes += childNow.rss * 4096
-		summary.ContextSwitches += (childNow.voluntaryCtxSw - beforeChild.voluntaryCtxSw) +
-			(childNow.nonvolCtxSw - beforeChild.nonvolCtxSw)
-		summary.DiskReadBytes += childNow.readBytes - beforeChild.readBytes
-		summary.DiskWriteBytes += childNow.writeBytes - beforeChild.writeBytes
-	}
+	selfNow := readProcSnapshot(t.selfPID)
+	summary.CPUUserMs = timevalIncrease(before.selfUsage.Utime, selfUsage.Utime) +
+		timevalIncrease(before.childrenUsage.Utime, childrenUsage.Utime)
+	summary.CPUSystemMs = timevalIncrease(before.selfUsage.Stime, selfUsage.Stime) +
+		timevalIncrease(before.childrenUsage.Stime, childrenUsage.Stime)
+	summary.MemoryRSSBytes = selfNow.rss*int64(os.Getpagesize()) + kibToBytes(childrenUsage.Maxrss)
+	summary.ContextSwitches = counterIncrease(before.selfUsage.Nvcsw, selfUsage.Nvcsw) +
+		counterIncrease(before.selfUsage.Nivcsw, selfUsage.Nivcsw) +
+		counterIncrease(before.childrenUsage.Nvcsw, childrenUsage.Nvcsw) +
+		counterIncrease(before.childrenUsage.Nivcsw, childrenUsage.Nivcsw)
+	summary.DiskReadBytes = counterIncrease(before.self.readBytes, selfNow.readBytes)
+	summary.DiskWriteBytes = counterIncrease(before.self.writeBytes, selfNow.writeBytes)
 
 	return summary
 }
 
-// tickIncrease returns after-before for a clock-tick counter, or zero when it
-// decreased: readProcSnapshot returns zero values for a process that exited.
-func tickIncrease(before, after uint64) uint64 {
+func timevalIncrease(before, after syscall.Timeval) int64 {
+	beforeMs := timevalToMs(before)
+	afterMs := timevalToMs(after)
+	return counterIncrease(beforeMs, afterMs)
+}
+
+func timevalToMs(value syscall.Timeval) int64 {
+	if value.Sec > math.MaxInt64/1000 {
+		return math.MaxInt64
+	}
+	return value.Sec*1000 + value.Usec/1000
+}
+
+func kibToBytes(value int64) int64 {
+	if value > math.MaxInt64/1024 {
+		return math.MaxInt64
+	}
+	return value * 1024
+}
+
+func counterIncrease(before, after int64) int64 {
 	if after < before {
 		return 0
 	}
 	return after - before
-}
-
-// ticksToMs converts clock ticks (typically 100 Hz) to milliseconds,
-// saturating at math.MaxInt64.
-func ticksToMs(ticks uint64) int64 {
-	if ticks > math.MaxInt64/10 {
-		return math.MaxInt64
-	}
-	// SC_CLK_TCK is 100 on virtually all Linux systems
-	return int64(ticks) * 10
 }
 
 // readProcSnapshot reads /proc/[pid]/stat and /proc/[pid]/io for the given PID.
@@ -140,13 +136,6 @@ func readProcSnapshot(pid int) procSnapshot {
 		return snap // stat data is still useful
 	}
 	snap.readBytes, snap.writeBytes = parseProcIO(string(ioData))
-
-	// Read /proc/[pid]/status for context switches
-	statusData, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return snap
-	}
-	snap.voluntaryCtxSw, snap.nonvolCtxSw = parseProcStatus(string(statusData))
 
 	return snap
 }
@@ -176,7 +165,7 @@ func parseProcStat(content string) procSnapshot {
 
 // parseProcIO extracts read_bytes and write_bytes from /proc/[pid]/io.
 func parseProcIO(content string) (readBytes, writeBytes int64) {
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.SplitSeq(content, "\n") {
 		fields := strings.SplitN(line, ": ", 2)
 		if len(fields) != 2 {
 			continue
@@ -187,24 +176,6 @@ func parseProcIO(content string) (readBytes, writeBytes int64) {
 			readBytes = val
 		case "write_bytes":
 			writeBytes = val
-		}
-	}
-	return
-}
-
-// parseProcStatus extracts voluntary/nonvoluntary context switches from /proc/[pid]/status.
-func parseProcStatus(content string) (voluntary, nonvoluntary int64) {
-	for _, line := range strings.Split(content, "\n") {
-		fields := strings.SplitN(line, ":\t", 2)
-		if len(fields) != 2 {
-			continue
-		}
-		val, _ := strconv.ParseInt(strings.TrimSpace(fields[1]), 10, 64)
-		switch fields[0] {
-		case "voluntary_ctxt_switches":
-			voluntary = val
-		case "nonvoluntary_ctxt_switches":
-			nonvoluntary = val
 		}
 	}
 	return

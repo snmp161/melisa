@@ -1,34 +1,33 @@
 package output
 
 import (
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 func TestWriteJSONToFile(t *testing.T) {
-	report := &model.Report{
-		Metadata: model.Metadata{
+	reportData := &report.Report{
+		Metadata: report.Metadata{
 			Tool:          "melisa",
 			Version:       "0.1.0",
-			SchemaVersion: model.SchemaVersion,
+			SchemaVersion: report.SchemaVersion,
 			Hostname:      "test",
 			Profile:       "quick",
 		},
-		Categories: map[string][]model.Result{},
-		Summary: model.Summary{
+		Categories: map[string][]report.Result{},
+		Summary: report.Summary{
 			HealthScore: 100,
-			Anomalies:   []model.Anomaly{},
-			Resources:   map[string]model.USEMetric{},
+			Anomalies:   []report.Anomaly{},
+			Resources:   map[string]report.USEMetric{},
 		},
 	}
 
 	tmpDir := t.TempDir()
 	outPath := filepath.Join(tmpDir, "report.json")
 
-	if err := WriteJSON(report, outPath); err != nil {
+	if err := WriteJSON(reportData, outPath); err != nil {
 		t.Fatalf("WriteJSON: %v", err)
 	}
 
@@ -43,7 +42,7 @@ func TestWriteJSONToFile(t *testing.T) {
 	}
 
 	content := string(data)
-	if !containsStr(content, `"schema_version": "`+model.SchemaVersion+`"`) {
+	if !containsStr(content, `"schema_version": "`+report.SchemaVersion+`"`) {
 		t.Error("output missing schema_version")
 	}
 	if !containsStr(content, `"health_score": 100`) {
@@ -52,13 +51,13 @@ func TestWriteJSONToFile(t *testing.T) {
 }
 
 func TestWriteJSONStdout(t *testing.T) {
-	report := &model.Report{
-		Metadata: model.Metadata{
+	reportData := &report.Report{
+		Metadata: report.Metadata{
 			Tool: "melisa",
 		},
-		Categories: map[string][]model.Result{},
-		Summary: model.Summary{
-			Resources: map[string]model.USEMetric{},
+		Categories: map[string][]report.Result{},
+		Summary: report.Summary{
+			Resources: map[string]report.USEMetric{},
 		},
 	}
 
@@ -68,7 +67,7 @@ func TestWriteJSONStdout(t *testing.T) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	err := WriteJSON(report, "-")
+	err := WriteJSON(reportData, "-")
 
 	if err := w.Close(); err != nil {
 		t.Fatalf("close stdout writer: %v", err)

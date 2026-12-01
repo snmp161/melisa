@@ -96,8 +96,11 @@ Histogram: biolatency
 
 ```bash
 melisa diff baseline.json current.json
-melisa diff baseline.json current.json --json    # structured output
+melisa diff baseline.json current.json --json    # structured JSON on stdout
+melisa diff baseline.json current.json -o diff.json  # JSON file
 ```
+
+`LoadReport` decodes collector payloads into concrete model types, so CPU percentages, load average, context switches, and memory major faults are compared correctly rather than being lost as generic JSON maps. Changes are sorted by category and metric; repeated comparisons of the same inputs are byte-identical. Baseline/current mismatches in hostname, profile, or schema version are reported in `warnings` in JSON and as `WARNING:` lines in text output.
 
 ---
 

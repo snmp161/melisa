@@ -3,39 +3,69 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"os/signal"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/snmp161/melisa/internal/bcc"
 	"github.com/snmp161/melisa/internal/collector"
 	"github.com/snmp161/melisa/internal/ebpf"
-	"github.com/snmp161/melisa/internal/executor"
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/logging"
+
 	"github.com/snmp161/melisa/internal/observer"
 	"github.com/snmp161/melisa/internal/output"
+	"github.com/snmp161/melisa/internal/report"
+
+	// Orchestrator coordinates all collectors and produces a Report.
+	"github.com/snmp161/melisa/internal/analysis"
 )
 
-// Orchestrator coordinates all collectors and produces a Report.
 type Orchestrator struct {
-	collectors []collector.Collector
-	config     collector.CollectConfig
-	progress   *output.Progress
+	collectors  []collector.Collector
+	config      collector.CollectConfig
+	progress    *output.Progress
+	lockFn      func() (collectionLock, error)
+	preflightFn func() hostPressure
+}
+
+const collectionTimeoutGrace = 30 * time.Second
+
+func collectionTimeout(duration time.Duration) time.Duration {
+	return duration + collectionTimeoutGrace
 }
 
 // New creates an Orchestrator with the given collectors and config.
 func New(collectors []collector.Collector, cfg collector.CollectConfig) *Orchestrator {
+	if cfg.Logger == nil {
+		cfg.Logger = logging.New(os.Stderr, cfg.Quiet, cfg.Verbose)
+	}
+	procRoot := cfg.ProcRoot
+	if procRoot == "" {
+		procRoot = "/proc"
+	}
+	lockFn := acquireHostLock
+	if cfg.HostLockFactory != nil {
+		lockFn = func() (collectionLock, error) { return cfg.HostLockFactory() }
+	} else if cfg.ExplicitCollectors {
+		lockFn = func() (collectionLock, error) { return noHostLock{}, nil }
+	}
 	return &Orchestrator{
 		collectors: collectors,
 		config:     cfg,
-		progress:   output.NewVerboseProgress(!cfg.Quiet, cfg.Verbose),
+		progress:   output.NewProgressWithLogger(cfg.Logger, !cfg.Quiet || cfg.Verbose),
+		lockFn:     lockFn,
+		preflightFn: func() hostPressure {
+			return readHostPressure(procRoot)
+		},
 	}
 }
 
@@ -45,14 +75,35 @@ func New(collectors []collector.Collector, cfg collector.CollectConfig) *Orchest
 //	Phase 2: Tier 2/3 (BCC/eBPF) collectors run in parallel
 //
 // Returns a partial report if interrupted (SIGINT/SIGTERM).
-func (o *Orchestrator) Run(ctx context.Context) (*model.Report, error) {
+func (o *Orchestrator) Run(ctx context.Context) (*report.Report, error) {
+	profile, err := ResolveProfile(o.config.Profile)
+	if err != nil {
+		return nil, err
+	}
+	focus, err := NormalizeFocus(o.config.Focus)
+	if err != nil {
+		return nil, err
+	}
+	duration, err := EffectiveDuration(profile, o.config.Duration)
+	if err != nil {
+		return nil, err
+	}
+	o.config.Focus = focus
+	o.config.Duration = duration
+	lock, err := o.lockFn()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+
 	// Set up timeouts first, then signal handling
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Apply profile timeout
-	profile := GetProfile(o.config.Profile)
-	timeout := profile.Duration + 30*time.Second
+	timeout := collectionTimeout(duration)
+	if o.config.TimeBudget > 0 {
+		timeout = o.config.TimeBudget
+	}
 	ctx, timeoutCancel := context.WithTimeout(ctx, timeout)
 	defer timeoutCancel()
 
@@ -93,7 +144,7 @@ func (o *Orchestrator) Run(ctx context.Context) (*model.Report, error) {
 	}
 
 	o.progress.Log("Starting collection: profile=%s, duration=%s, tier1=%d, tier2/3=%d",
-		o.config.Profile, profile.Duration, len(tier1), len(tier23))
+		o.config.Profile, o.config.Duration, len(tier1), len(tier23))
 
 	// Phase 1: Run Tier 1 collectors on a clean system (no BCC overhead).
 	// This gives accurate CPU, memory, disk, and network baseline metrics.
@@ -106,10 +157,22 @@ func (o *Orchestrator) Run(ctx context.Context) (*model.Report, error) {
 	}
 
 	// Phase 2: Run Tier 2/3 collectors (BCC/eBPF — CPU-intensive)
-	var phase2Results map[string][]*model.Result
+	var phase2Results map[string][]*report.Result
+	var skipped []*report.Result
+	if ctx.Err() == nil && len(tier23) > 0 {
+		tier23, skipped = o.filterExpensive(tier23)
+	}
 	if ctx.Err() == nil && len(tier23) > 0 {
 		o.progress.Log("Phase 2: BCC/eBPF tools (%d collectors)...", len(tier23))
-		phase2Results = o.runCollectorsParallel(ctx, tier23)
+		phase2Results = o.runCollectorsLimited(ctx, tier23, o.config.MaxParallel)
+	}
+	if len(skipped) > 0 {
+		if phase2Results == nil {
+			phase2Results = make(map[string][]*report.Result)
+		}
+		for _, result := range skipped {
+			phase2Results[string(result.Category)] = append(phase2Results[string(result.Category)], result)
+		}
 	}
 
 	// Cancel context so the signal-handling goroutine exits promptly
@@ -122,22 +185,21 @@ func (o *Orchestrator) Run(ctx context.Context) (*model.Report, error) {
 	}
 
 	// Sort results within each category by collector name for deterministic output
-	categories := make(map[string][]model.Result)
+	categories := make(map[string][]report.Result)
 	for cat, resultPtrs := range allResults {
-		sort.Slice(resultPtrs, func(i, j int) bool {
-			return resultPtrs[i].Collector < resultPtrs[j].Collector
-		})
+		slices.SortFunc(resultPtrs, func(a, b *report.Result) int { return cmp.Compare(a.Collector, b.Collector) })
 		for _, r := range resultPtrs {
 			categories[cat] = append(categories[cat], *r)
 		}
 	}
 
-	// Snapshot observer overhead after all collectors finish
+	// Snapshot observer overhead after all collectors finish, then release PID state.
 	overhead := tracker.SnapshotAfter()
+	tracker.Clear()
 
 	// Build report
-	meta := o.buildMetadata(profile)
-	meta.ObserverOverhead = &model.ObserverOverhead{
+	meta := o.buildMetadata()
+	meta.ObserverOverhead = &report.ObserverOverhead{
 		SelfPID:         overhead.SelfPID,
 		ChildPIDs:       overhead.ChildPIDs,
 		CPUUserMs:       overhead.CPUUserMs,
@@ -148,38 +210,54 @@ func (o *Orchestrator) Run(ctx context.Context) (*model.Report, error) {
 		ContextSwitches: overhead.ContextSwitches,
 	}
 
-	report := &model.Report{
+	reportData := &report.Report{
 		Metadata:   meta,
 		Categories: categories,
-		Summary: model.Summary{
-			Anomalies: []model.Anomaly{},
-			Resources: map[string]model.USEMetric{},
+		Summary: report.Summary{
+			Anomalies: []report.Anomaly{},
+			Resources: map[string]report.USEMetric{},
 		},
 	}
 
 	// Compute USE metrics, anomalies, health score, recommendations
-	report.Summary.Resources = model.ComputeUSEMetrics(report)
-	report.Summary.Anomalies = model.DetectAnomalies(report)
-	report.Summary.HealthScore = model.ComputeHealthScore(report.Summary.Resources, report.Summary.Anomalies)
-	report.Summary.Recommendations = model.GenerateRecommendations(report)
+	reportData.Summary.Resources = analysis.ComputeUSEMetrics(reportData)
+	reportData.Summary.Anomalies = analysis.DetectAnomalies(reportData)
+	reportData.Summary.HealthScore = analysis.ComputeHealthScore(reportData.Summary.Resources, reportData.Summary.Anomalies)
+	reportData.Summary.Recommendations = analysis.GenerateRecommendations(reportData)
 
 	o.progress.Log("Collection complete. %d categories, health=%d/100, anomalies=%d",
-		len(categories), report.Summary.HealthScore, len(report.Summary.Anomalies))
-	return report, nil
+		len(categories), reportData.Summary.HealthScore, len(reportData.Summary.Anomalies))
+	return reportData, nil
 }
 
 // runCollectorsParallel runs a set of collectors in parallel and returns results by category.
-func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []collector.Collector) map[string][]*model.Result {
+func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []collector.Collector) map[string][]*report.Result {
+	return o.runCollectorsLimited(ctx, collectors, 0)
+}
+
+func (o *Orchestrator) runCollectorsLimited(ctx context.Context, collectors []collector.Collector, limit int) map[string][]*report.Result {
 	var (
 		mu      sync.Mutex
-		results = make(map[string][]*model.Result)
+		results = make(map[string][]*report.Result)
 		wg      sync.WaitGroup
 	)
+	var semaphore chan struct{}
+	if limit > 0 {
+		semaphore = make(chan struct{}, limit)
+	}
 
 	for _, c := range collectors {
 		wg.Add(1)
 		go func(c collector.Collector) {
 			defer wg.Done()
+			if semaphore != nil {
+				select {
+				case semaphore <- struct{}{}:
+					defer func() { <-semaphore }()
+				case <-ctx.Done():
+					return
+				}
+			}
 
 			name := c.Name()
 			start := time.Now()
@@ -189,7 +267,7 @@ func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []c
 				if r := recover(); r != nil {
 					o.progress.Log("  [%s] panic: %v", name, r)
 					mu.Lock()
-					results[c.Category()] = append(results[c.Category()], &model.Result{
+					results[string(c.Category())] = append(results[string(c.Category())], &report.Result{
 						Collector: name,
 						Category:  c.Category(),
 						Tier:      c.Available().Tier,
@@ -212,7 +290,7 @@ func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []c
 				} else {
 					o.progress.Log("  [%s] error: %v (%s)", name, err, elapsed.Round(time.Millisecond))
 				}
-				result = &model.Result{
+				result = &report.Result{
 					Collector: name,
 					Category:  c.Category(),
 					Tier:      c.Available().Tier,
@@ -226,7 +304,7 @@ func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []c
 
 			mu.Lock()
 			if result != nil {
-				results[c.Category()] = append(results[c.Category()], result)
+				results[string(c.Category())] = append(results[string(c.Category())], result)
 			}
 			mu.Unlock()
 		}(c)
@@ -236,15 +314,16 @@ func (o *Orchestrator) runCollectorsParallel(ctx context.Context, collectors []c
 	return results
 }
 
-// focusCategoryMap maps user-facing focus area names to collector categories.
-var focusCategoryMap = map[string]string{
-	"stacks":    "stacktrace",
-	"cpu":       "cpu",
-	"memory":    "memory",
-	"disk":      "disk",
-	"network":   "network",
-	"process":   "process",
-	"container": "container",
+func focusCategorySet() map[string]string {
+	return map[string]string{
+		"stacks":    "stacktrace",
+		"cpu":       "cpu",
+		"memory":    "memory",
+		"disk":      "disk",
+		"network":   "network",
+		"process":   "process",
+		"container": "container",
+	}
 }
 
 // filterCollectors returns only available collectors,
@@ -259,7 +338,7 @@ func (o *Orchestrator) filterCollectors() []collector.Collector {
 	// Build focus category set
 	focusCategories := make(map[string]bool)
 	for _, f := range o.config.Focus {
-		if cat, ok := focusCategoryMap[f]; ok {
+		if cat, ok := focusCategorySet()[f]; ok {
 			focusCategories[cat] = true
 		} else {
 			// If not in map, use as-is (e.g. "stacktrace" directly)
@@ -276,7 +355,7 @@ func (o *Orchestrator) filterCollectors() []collector.Collector {
 		}
 
 		// If a profile restricts collectors, check the list
-		if len(profile.Collectors) > 0 && profile.Collectors[0] != "all" {
+		if !o.config.ExplicitCollectors && len(profile.Collectors) > 0 && profile.Collectors[0] != profileAll && profile.Collectors[0] != profileDefault {
 			found := false
 			for _, name := range profile.Collectors {
 				if name == c.Name() {
@@ -291,7 +370,7 @@ func (o *Orchestrator) filterCollectors() []collector.Collector {
 
 		// Focus filtering: Tier 1 always included, Tier 2/3 only if category matches
 		if hasFocus && avail.Tier > 1 {
-			if !focusCategories[c.Category()] {
+			if !focusCategories[string(c.Category())] {
 				o.progress.Log("  [%s] skipped: not in focus areas %v", c.Name(), o.config.Focus)
 				continue
 			}
@@ -304,16 +383,16 @@ func (o *Orchestrator) filterCollectors() []collector.Collector {
 }
 
 // buildMetadata constructs Metadata from the current system and config.
-func (o *Orchestrator) buildMetadata(profile ProfileConfig) model.Metadata {
+func (o *Orchestrator) buildMetadata() report.Metadata {
 	hostname, _ := os.Hostname()
 
-	meta := model.Metadata{
+	meta := report.Metadata{
 		Tool:          "melisa",
 		Version:       o.config.Version,
-		SchemaVersion: model.SchemaVersion,
+		SchemaVersion: report.SchemaVersion,
 		Hostname:      hostname,
 		Timestamp:     time.Now().UTC().Format(time.RFC3339),
-		Duration:      profile.Duration.String(),
+		Duration:      o.config.Duration.String(),
 		Profile:       o.config.Profile,
 		FocusAreas:    o.config.Focus,
 		Arch:          runtime.GOARCH,
@@ -330,7 +409,7 @@ func (o *Orchestrator) buildMetadata(profile ProfileConfig) model.Metadata {
 
 	// Total memory
 	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
+		for line := range strings.SplitSeq(string(data), "\n") {
 			if strings.HasPrefix(line, "MemTotal:") {
 				fields := strings.Fields(line)
 				if len(fields) >= 2 {
@@ -364,10 +443,10 @@ func RegisterCollectors(cfg collector.CollectConfig) []collector.Collector {
 	// Always register Tier 1 collectors
 	tier1 := []collector.Collector{
 		collector.NewSystemCollector(procRoot, sysRoot),
-		collector.NewCPUCollector(procRoot),
+		collector.NewCPUCollectorWithRoots(procRoot, sysRoot),
 		collector.NewMemoryCollector(procRoot, sysRoot),
 		collector.NewDiskCollector(procRoot, sysRoot),
-		collector.NewNetworkCollector(procRoot),
+		collector.NewNetworkCollector(procRoot, sysRoot, &collector.ExecCommandRunner{}),
 		collector.NewProcessCollector(procRoot),
 		collector.NewContainerCollector(procRoot, sysRoot),
 		collector.NewGPUCollector(sysRoot),
@@ -382,13 +461,13 @@ func RegisterCollectors(cfg collector.CollectConfig) []collector.Collector {
 	collectors := append([]collector.Collector{}, tier1...)
 
 	// Initialize loaders for Tier 2 and 3
-	ebpfLoader := ebpf.NewLoader(false)
-	bccExec := executor.NewBCCExecutor(false)
+	ebpfLoader := ebpf.NewLoaderWithLogger(false, cfg.Logger)
+	bccExec := bcc.NewBCCExecutorWithLogger(false, cfg.Logger)
 
 	// Track which BCC tools have been added
 	added := make(map[string]bool)
 
-	// Helper to add BCC tool if available (skips duplicates and Tier 1 names)
+	// Helper to register BCC tools without discarding availability reasons.
 	addBCC := func(tool string) {
 		if added[tool] || tier1Names[tool] {
 			return
@@ -404,20 +483,20 @@ func RegisterCollectors(cfg collector.CollectConfig) []collector.Collector {
 			}
 		}
 
-		bccCol, err := collector.NewBCCCollector(tool, bccExec)
+		bccCol, err := bcc.NewBCCCollector(tool, bccExec)
 		if err != nil {
 			return
 		}
-		if avail := bccCol.Available(); avail.Tier > 0 {
-			collectors = append(collectors, bccCol)
-		}
+		collectors = append(collectors, bccCol)
 	}
 
 	profile := GetProfile(cfg.Profile)
 
-	if len(profile.Collectors) > 0 && profile.Collectors[0] == "all" {
-		// "all" profile: register every BCC tool from the Registry
-		for name := range executor.Registry {
+	if len(profile.Collectors) > 0 && (profile.Collectors[0] == profileAll || profile.Collectors[0] == profileDefault) {
+		for name, spec := range bcc.Registry() {
+			if profile.Collectors[0] == profileDefault && spec.CostClass == bcc.CostExpensive && !cfg.AllowExpensive {
+				continue
+			}
 			addBCC(name)
 		}
 	} else {
@@ -435,16 +514,4 @@ func RegisterCollectors(cfg collector.CollectConfig) []collector.Collector {
 	}
 
 	return collectors
-}
-
-// BuildReport runs all registered collectors and produces a report.
-// This is the high-level entry point used by the CLI.
-func BuildReport(ctx context.Context, cfg collector.CollectConfig) (*model.Report, error) {
-	collectors := RegisterCollectors(cfg)
-	if len(collectors) == 0 {
-		return nil, fmt.Errorf("no collectors available")
-	}
-
-	orch := New(collectors, cfg)
-	return orch.Run(ctx)
 }

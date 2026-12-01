@@ -295,6 +295,8 @@ melisa reads these from:
 /proc/sys/kernel/sched_min_granularity_ns
 ```
 
+Linux 5.13 moved these CFS controls to debugfs, so on kernels without the sysctls melisa tries `/sys/kernel/debug/sched/latency_ns` and `min_granularity_ns`. EEVDF kernels removed the old knobs; their `base_slice_ns` is used as the minimum granularity value. If neither source exists, the fields remain empty and each unavailable path is reported in `errors`.
+
 If `sched_latency_ns` is very high (e.g., 24ms on some cloud providers), scheduling latency will be poor — but throughput is better. This is a classic latency-throughput tradeoff.
 
 ## Context Switches

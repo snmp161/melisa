@@ -3,16 +3,16 @@
 package collector
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // ProcessCollector gathers per-process metrics for top consumers (Tier 1).
@@ -24,13 +24,13 @@ func NewProcessCollector(procRoot string) *ProcessCollector {
 	return &ProcessCollector{procRoot: procRoot}
 }
 
-func (c *ProcessCollector) Name() string     { return "process_info" }
-func (c *ProcessCollector) Category() string { return "process" }
+func (*ProcessCollector) Name() string              { return string(report.CollectorProcessInfo) }
+func (*ProcessCollector) Category() report.Category { return report.CategoryProcess }
 func (c *ProcessCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
 	start := time.Now()
 
 	// Get total memory for percentage calculation
@@ -68,7 +68,7 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	}
 
 	// Calculate CPU deltas
-	var processes []model.ProcessInfo
+	var processes []report.ProcessInfo
 	var totalProcs, running, sleeping, zombie int
 	var excludedPIDs []int
 
@@ -103,7 +103,7 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 			memPct = float64(p2.rss*int64(os.Getpagesize())) / float64(totalMem) * 100
 		}
 
-		pi := model.ProcessInfo{
+		pi := report.ProcessInfo{
 			PID:     pid,
 			Comm:    p2.comm,
 			CPUPct:  cpuPct,
@@ -134,22 +134,18 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	}
 
 	// Top 20 by CPU
-	sort.Slice(processes, func(i, j int) bool {
-		return processes[i].CPUPct > processes[j].CPUPct
-	})
+	slices.SortFunc(processes, func(a, b report.ProcessInfo) int { return cmp.Compare(b.CPUPct, a.CPUPct) })
 	n := min(20, len(processes))
-	topCPU := make([]model.ProcessInfo, n)
+	topCPU := make([]report.ProcessInfo, n)
 	copy(topCPU, processes[:n])
 
 	// Top 20 by memory
-	sort.Slice(processes, func(i, j int) bool {
-		return processes[i].MemRSS > processes[j].MemRSS
-	})
+	slices.SortFunc(processes, func(a, b report.ProcessInfo) int { return cmp.Compare(b.MemRSS, a.MemRSS) })
 	n = min(20, len(processes))
-	topMem := make([]model.ProcessInfo, n)
+	topMem := make([]report.ProcessInfo, n)
 	copy(topMem, processes[:n])
 
-	data := &model.ProcessData{
+	data := &report.ProcessData{
 		TopByCPU:     topCPU,
 		TopByMem:     topMem,
 		Total:        totalProcs,
@@ -159,7 +155,7 @@ func (c *ProcessCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 		ExcludedPIDs: excludedPIDs,
 	}
 
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
@@ -263,18 +259,22 @@ func (c *ProcessCollector) readProcPID(pid int) (procStat, error) {
 	return ps, nil
 }
 
-// pidInCgroups checks whether a PID belongs to any of the target cgroup paths
-// by reading /proc/[pid]/cgroup and matching path substrings.
+// pidInCgroups checks whether a PID belongs to a target cgroup or its descendants.
 func (c *ProcessCollector) pidInCgroups(pid int, targets []string) bool {
 	cgroupPath := filepath.Join(c.procRoot, strconv.Itoa(pid), "cgroup")
 	data, err := os.ReadFile(cgroupPath)
 	if err != nil {
 		return false
 	}
-	content := string(data)
-	for _, target := range targets {
-		if strings.Contains(content, target) {
-			return true
+	for line := range strings.SplitSeq(string(data), "\n") {
+		parts := strings.SplitN(line, ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		for _, target := range targets {
+			if cgroupPathMatches(parts[2], target) {
+				return true
+			}
 		}
 	}
 	return false
@@ -285,7 +285,7 @@ func (c *ProcessCollector) getTotalMemory() int64 {
 	if err != nil {
 		return 0
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if strings.HasPrefix(line, "MemTotal:") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {

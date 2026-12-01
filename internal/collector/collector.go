@@ -4,16 +4,19 @@ package collector
 
 import (
 	"context"
+	"io"
 	"os/exec"
 	"time"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/logging"
+
 	"github.com/snmp161/melisa/internal/observer"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 // CommandRunner abstracts external command execution for testability.
 type CommandRunner interface {
-	// Run executes a command and returns its combined output.
+	// Run executes a command and returns its standard output.
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)
 }
 
@@ -32,11 +35,11 @@ type Collector interface {
 
 	// Category returns the metric group: "cpu", "memory", "disk", "network",
 	// "stacktrace", "process", "system", "container".
-	Category() string
+	Category() report.Category
 
 	// Collect runs the collection with the given config and returns a Result.
 	// The context carries the deadline/timeout.
-	Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error)
+	Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error)
 
 	// Available reports whether this collector can run and at which tier.
 	Available() Availability
@@ -79,6 +82,9 @@ type CollectConfig struct {
 	// Verbose enables debug-level logging.
 	Verbose bool
 
+	// Logger is the shared progress and diagnostic logger. Nil uses stderr defaults.
+	Logger *logging.Logger
+
 	// Version is the application version (set via ldflags by goreleaser).
 	Version string
 
@@ -88,6 +94,14 @@ type CollectConfig struct {
 
 	// SysRoot is the path to sysfs mount (default "/sys").
 	SysRoot string
+
+	// ExplicitCollectors bypasses profile-name filtering for an explicitly injected set.
+	ExplicitCollectors bool
+
+	AllowExpensive  bool
+	MaxParallel     int
+	TimeBudget      time.Duration
+	HostLockFactory func() (io.Closer, error)
 
 	// PIDTracker tracks melisa's own PID and child BCC tool PIDs
 	// for observer-effect mitigation. May be nil if not configured.
@@ -100,7 +114,8 @@ func DefaultConfig() CollectConfig {
 		Duration:              30 * time.Second,
 		SampleInterval:        1 * time.Second,
 		Profile:               "standard",
-		MaxEventsPerCollector: 1000,
+		MaxParallel:           2,
+		MaxEventsPerCollector: DefaultMaxEventsPerCollector,
 		ProcRoot:              "/proc",
 		SysRoot:               "/sys",
 	}

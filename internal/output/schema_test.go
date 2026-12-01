@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 const reportSchemaDraft = "https://json-schema.org/draft/2020-12/schema"
@@ -37,25 +37,25 @@ func TestReportSchemaVersion(t *testing.T) {
 		t.Error("schema $id is empty")
 	}
 	got := document.Defs.Metadata.Properties.SchemaVersion.Const
-	if got != model.SchemaVersion {
-		t.Errorf("schema_version const = %q, want %q", got, model.SchemaVersion)
+	if got != report.SchemaVersion {
+		t.Errorf("schema_version const = %q, want %q", got, report.SchemaVersion)
 	}
 }
 
 func TestCapturedReportMatchesSchema(t *testing.T) {
 	schema, _ := loadReportSchema(t)
-	path := filepath.Join("..", "..", "testdata", "report_"+model.SchemaVersion+".json")
+	path := filepath.Join("..", "..", "testdata", "report_"+report.SchemaVersion+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read captured report: %v", err)
 	}
 
-	var report model.Report
-	if err := json.Unmarshal(data, &report); err != nil {
+	var reportData report.Report
+	if err := json.Unmarshal(data, &reportData); err != nil {
 		t.Fatalf("decode captured report into model: %v", err)
 	}
-	if report.Metadata.SchemaVersion != model.SchemaVersion {
-		t.Errorf("captured schema_version = %q, want %q", report.Metadata.SchemaVersion, model.SchemaVersion)
+	if reportData.Metadata.SchemaVersion != report.SchemaVersion {
+		t.Errorf("captured schema_version = %q, want %q", reportData.Metadata.SchemaVersion, report.SchemaVersion)
 	}
 
 	instance, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
@@ -70,11 +70,11 @@ func TestCapturedReportMatchesSchema(t *testing.T) {
 func TestWriteJSONMatchesSchema(t *testing.T) {
 	start := time.Date(2024, 1, 15, 10, 29, 30, 0, time.UTC)
 	end := start.Add(30 * time.Second)
-	report := &model.Report{
-		Metadata: model.Metadata{
+	reportData := &report.Report{
+		Metadata: report.Metadata{
 			Tool:          "melisa",
 			Version:       "test",
-			SchemaVersion: model.SchemaVersion,
+			SchemaVersion: report.SchemaVersion,
 			Hostname:      "example-host",
 			Timestamp:     end.Format(time.RFC3339),
 			Duration:      "30s",
@@ -87,11 +87,11 @@ func TestWriteJSONMatchesSchema(t *testing.T) {
 			ContainerEnv:  "none",
 			CgroupVersion: 2,
 		},
-		System: model.SystemInfo{
+		System: report.SystemInfo{
 			OS:     "Example Linux",
 			Kernel: "6.8.0-example",
 		},
-		Categories: map[string][]model.Result{
+		Categories: map[string][]report.Result{
 			"cpu": {
 				{
 					Collector: "cpu_utilization",
@@ -99,7 +99,7 @@ func TestWriteJSONMatchesSchema(t *testing.T) {
 					Tier:      1,
 					StartTime: start,
 					EndTime:   end,
-					Data:      &model.CPUData{NumCPUs: 1, IdlePct: 100},
+					Data:      &report.CPUData{NumCPUs: 1, IdlePct: 100},
 				},
 			},
 			"network": {
@@ -119,18 +119,18 @@ func TestWriteJSONMatchesSchema(t *testing.T) {
 					Tier:      2,
 					StartTime: start,
 					EndTime:   end,
-					Data:      &model.StackData{},
+					Data:      &report.StackData{},
 				},
 			},
 		},
-		Summary: model.Summary{
+		Summary: report.Summary{
 			HealthScore: 100,
 			Anomalies:   nil,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu": {Utilization: 0},
 			},
 		},
-		AIContext: &model.AIContext{
+		AIContext: &report.AIContext{
 			Prompt:        "Analyze this test report.",
 			Methodology:   "USE",
 			KnownPatterns: []string{},
@@ -138,7 +138,7 @@ func TestWriteJSONMatchesSchema(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "report.json")
-	if err := WriteJSON(report, path); err != nil {
+	if err := WriteJSON(reportData, path); err != nil {
 		t.Fatalf("WriteJSON: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -157,7 +157,7 @@ func TestWriteJSONMatchesSchema(t *testing.T) {
 
 func TestReportSchemaRejectsInvalidDocuments(t *testing.T) {
 	schema, _ := loadReportSchema(t)
-	path := filepath.Join("..", "..", "testdata", "report_"+model.SchemaVersion+".json")
+	path := filepath.Join("..", "..", "testdata", "report_"+report.SchemaVersion+".json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read captured report: %v", err)
@@ -210,7 +210,7 @@ func TestReportSchemaRejectsInvalidDocuments(t *testing.T) {
 
 func loadReportSchema(t *testing.T) (*jsonschema.Schema, reportSchemaDocument) {
 	t.Helper()
-	path := filepath.Join("..", "..", "docs", "schema", "report-"+model.SchemaVersion+".schema.json")
+	path := filepath.Join("..", "..", "docs", "schema", "report-"+report.SchemaVersion+".schema.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read report schema: %v", err)

@@ -7,15 +7,15 @@ import (
 	"time"
 
 	"github.com/snmp161/melisa/internal/collector"
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 // mockCollector implements collector.Collector for testing.
 type mockCollector struct {
 	name     string
-	category string
+	category report.Category
 	tier     int
-	data     interface{}
+	data     any
 	err      error
 	delay    time.Duration
 	// collectCalled tracks whether Collect was invoked.
@@ -24,8 +24,8 @@ type mockCollector struct {
 	receivedConfig collector.CollectConfig
 }
 
-func (m *mockCollector) Name() string     { return m.name }
-func (m *mockCollector) Category() string { return m.category }
+func (m *mockCollector) Name() string              { return m.name }
+func (m *mockCollector) Category() report.Category { return m.category }
 func (m *mockCollector) Available() collector.Availability {
 	if m.tier == 0 {
 		return collector.Availability{Tier: 0, Reason: "not available"}
@@ -33,7 +33,7 @@ func (m *mockCollector) Available() collector.Availability {
 	return collector.Availability{Tier: m.tier}
 }
 
-func (m *mockCollector) Collect(ctx context.Context, cfg collector.CollectConfig) (*model.Result, error) {
+func (m *mockCollector) Collect(ctx context.Context, cfg collector.CollectConfig) (*report.Result, error) {
 	m.collectCalled = true
 	m.receivedConfig = cfg
 
@@ -47,7 +47,7 @@ func (m *mockCollector) Collect(ctx context.Context, cfg collector.CollectConfig
 	if m.err != nil {
 		return nil, m.err
 	}
-	return &model.Result{
+	return &report.Result{
 		Collector: m.name,
 		Category:  m.category,
 		Tier:      m.tier,
@@ -65,13 +65,13 @@ func TestOrchestratorRunBasic(t *testing.T) {
 			name:     "test_cpu",
 			category: "cpu",
 			tier:     1,
-			data:     &model.CPUData{UserPct: 50},
+			data:     &report.CPUData{UserPct: 50},
 		},
 		&mockCollector{
 			name:     "test_mem",
 			category: "memory",
 			tier:     1,
-			data:     &model.MemoryData{TotalBytes: 1024},
+			data:     &report.MemoryData{TotalBytes: 1024},
 		},
 	}
 
@@ -80,23 +80,23 @@ func TestOrchestratorRunBasic(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
+	orch := newNoHostLock(collectors, cfg)
 	ctx := context.Background()
 
-	report, err := orch.Run(ctx)
+	reportData, err := orch.Run(ctx)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if report.Metadata.Tool != "melisa" {
-		t.Errorf("tool = %q, want melisa", report.Metadata.Tool)
+	if reportData.Metadata.Tool != "melisa" {
+		t.Errorf("tool = %q, want melisa", reportData.Metadata.Tool)
 	}
 
-	if len(report.Categories) != 2 {
-		t.Errorf("categories count = %d, want 2", len(report.Categories))
+	if len(reportData.Categories) != 2 {
+		t.Errorf("categories count = %d, want 2", len(reportData.Categories))
 	}
 
-	cpuResults, ok := report.Categories["cpu"]
+	cpuResults, ok := reportData.Categories["cpu"]
 	if !ok {
 		t.Fatal("missing cpu category")
 	}
@@ -111,7 +111,7 @@ func TestOrchestratorSkipsUnavailable(t *testing.T) {
 			name:     "available",
 			category: "cpu",
 			tier:     1,
-			data:     &model.CPUData{},
+			data:     &report.CPUData{},
 		},
 		&mockCollector{
 			name:     "unavailable",
@@ -125,14 +125,14 @@ func TestOrchestratorSkipsUnavailable(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	// Only the available collector should be in results
-	cpuResults := report.Categories["cpu"]
+	cpuResults := reportData.Categories["cpu"]
 	if len(cpuResults) != 1 {
 		t.Errorf("cpu results = %d, want 1 (unavailable should be skipped)", len(cpuResults))
 	}
@@ -157,14 +157,14 @@ func TestOrchestratorTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(ctx)
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(ctx)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	// Should have results with error
-	if cpuResults, ok := report.Categories["cpu"]; ok {
+	if cpuResults, ok := reportData.Categories["cpu"]; ok {
 		for _, r := range cpuResults {
 			if len(r.Errors) == 0 {
 				t.Error("expected errors for timed-out collector")
@@ -198,10 +198,10 @@ func TestProfileSelectionAffectsDuration(t *testing.T) {
 func TestProfileQuickRestrictsCollectors(t *testing.T) {
 	// Quick profile has an explicit collector list
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},           // not in quick profile
-		&mockCollector{name: "offcputime", category: "stacktrace", tier: 2, data: &model.CPUData{}}, // not in quick profile
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},           // not in quick profile
+		&mockCollector{name: "offcputime", category: "stacktrace", tier: 2, data: &report.CPUData{}}, // not in quick profile
 	}
 
 	cfg := collector.CollectConfig{
@@ -209,7 +209,7 @@ func TestProfileQuickRestrictsCollectors(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	// cpu_utilization and biolatency are in quick profile; runqlat and offcputime are not
@@ -234,11 +234,11 @@ func TestProfileQuickRestrictsCollectors(t *testing.T) {
 
 func TestProfileStandardIncludesAll(t *testing.T) {
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -246,7 +246,7 @@ func TestProfileStandardIncludesAll(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	if len(active) != 5 {
@@ -259,15 +259,15 @@ func TestProfileStandardIncludesAll(t *testing.T) {
 func TestFocusNetworkFiltersBCCTools(t *testing.T) {
 	allCollectors := []collector.Collector{
 		// Tier 1 — always included regardless of focus
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "memory_info", category: "memory", tier: 1, data: &model.MemoryData{}},
-		&mockCollector{name: "network_stats", category: "network", tier: 1, data: &model.NetworkData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "memory_info", category: "memory", tier: 1, data: &report.MemoryData{}},
+		&mockCollector{name: "network_stats", category: "network", tier: 1, data: &report.NetworkData{}},
 		// Tier 2 — only network tools should be included
-		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "tcpretrans", category: "network", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "tcpretrans", category: "network", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -276,7 +276,7 @@ func TestFocusNetworkFiltersBCCTools(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	names := map[string]bool{}
@@ -317,11 +317,11 @@ func TestFocusNetworkFiltersBCCTools(t *testing.T) {
 
 func TestFocusDiskFiltersBCCTools(t *testing.T) {
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "biosnoop", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "biosnoop", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -330,7 +330,7 @@ func TestFocusDiskFiltersBCCTools(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	names := map[string]bool{}
@@ -357,10 +357,10 @@ func TestFocusDiskFiltersBCCTools(t *testing.T) {
 
 func TestFocusStacksMapsToStacktrace(t *testing.T) {
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "offcputime", category: "stacktrace", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "offcputime", category: "stacktrace", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -369,7 +369,7 @@ func TestFocusStacksMapsToStacktrace(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	names := map[string]bool{}
@@ -391,11 +391,11 @@ func TestFocusStacksMapsToStacktrace(t *testing.T) {
 
 func TestFocusMultipleAreas(t *testing.T) {
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "profile", category: "stacktrace", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -404,7 +404,7 @@ func TestFocusMultipleAreas(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	names := map[string]bool{}
@@ -428,10 +428,10 @@ func TestFocusMultipleAreas(t *testing.T) {
 
 func TestFocusEmptyMeansNoFilter(t *testing.T) {
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "runqlat", category: "cpu", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "tcpconnlat", category: "network", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -440,7 +440,7 @@ func TestFocusEmptyMeansNoFilter(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	if len(active) != 4 {
@@ -450,7 +450,7 @@ func TestFocusEmptyMeansNoFilter(t *testing.T) {
 
 func TestFocusStoredInMetadata(t *testing.T) {
 	collectors := []collector.Collector{
-		&mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}},
+		&mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -459,23 +459,23 @@ func TestFocusStoredInMetadata(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if len(report.Metadata.FocusAreas) != 2 {
-		t.Errorf("FocusAreas = %v, want [network disk]", report.Metadata.FocusAreas)
+	if len(reportData.Metadata.FocusAreas) != 2 {
+		t.Errorf("FocusAreas = %v, want [network disk]", reportData.Metadata.FocusAreas)
 	}
 }
 
 func TestFocusWithQuickProfile(t *testing.T) {
 	// Quick profile has explicit collector list. Focus should still filter Tier 2 tools.
 	allCollectors := []collector.Collector{
-		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &model.CPUData{}},
-		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &model.CPUData{}},
-		&mockCollector{name: "tcpretrans", category: "network", tier: 2, data: &model.CPUData{}},
+		&mockCollector{name: "cpu_utilization", category: "cpu", tier: 1, data: &report.CPUData{}},
+		&mockCollector{name: "biolatency", category: "disk", tier: 2, data: &report.CPUData{}},
+		&mockCollector{name: "tcpretrans", category: "network", tier: 2, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -484,7 +484,7 @@ func TestFocusWithQuickProfile(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(allCollectors, cfg)
+	orch := newNoHostLock(allCollectors, cfg)
 	active := orch.filterCollectors()
 
 	names := map[string]bool{}
@@ -506,7 +506,7 @@ func TestFocusWithQuickProfile(t *testing.T) {
 // --- --duration flag test ---
 
 func TestDurationOverrideInConfig(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	// Custom duration override (as CLI would set it)
 	cfg := collector.CollectConfig{
@@ -515,8 +515,8 @@ func TestDurationOverrideInConfig(t *testing.T) {
 		Quiet:    true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
-	_, err := orch.Run(context.Background())
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -524,12 +524,18 @@ func TestDurationOverrideInConfig(t *testing.T) {
 	if mc.receivedConfig.Duration != 15*time.Second {
 		t.Errorf("collector received duration = %v, want 15s", mc.receivedConfig.Duration)
 	}
+	if reportData.Metadata.Duration != "15s" {
+		t.Errorf("metadata duration = %q, want 15s", reportData.Metadata.Duration)
+	}
+	if got := collectionTimeout(mc.receivedConfig.Duration); got != 45*time.Second {
+		t.Errorf("collection timeout = %v, want 45s", got)
+	}
 }
 
 // --- --max-events flag test ---
 
 func TestMaxEventsPassedToCollectors(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	cfg := collector.CollectConfig{
 		Profile:               "standard",
@@ -537,7 +543,7 @@ func TestMaxEventsPassedToCollectors(t *testing.T) {
 		Quiet:                 true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
 	_, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -552,14 +558,14 @@ func TestMaxEventsPassedToCollectors(t *testing.T) {
 // --- --quiet flag test ---
 
 func TestQuietConfigPassedToCollectors(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	cfg := collector.CollectConfig{
 		Profile: "standard",
 		Quiet:   true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
 	_, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -573,7 +579,7 @@ func TestQuietConfigPassedToCollectors(t *testing.T) {
 // --- --verbose flag test ---
 
 func TestVerboseConfigPassedToCollectors(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	cfg := collector.CollectConfig{
 		Profile: "standard",
@@ -581,7 +587,7 @@ func TestVerboseConfigPassedToCollectors(t *testing.T) {
 		Verbose: true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
 	_, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -595,7 +601,7 @@ func TestVerboseConfigPassedToCollectors(t *testing.T) {
 // --- --pid flag test ---
 
 func TestTargetPIDsPassedToCollectors(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	cfg := collector.CollectConfig{
 		Profile:    "standard",
@@ -603,7 +609,7 @@ func TestTargetPIDsPassedToCollectors(t *testing.T) {
 		Quiet:      true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
 	_, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -621,7 +627,7 @@ func TestTargetPIDsPassedToCollectors(t *testing.T) {
 // --- --cgroup flag test ---
 
 func TestTargetCgroupsPassedToCollectors(t *testing.T) {
-	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}}
+	mc := &mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}}
 
 	cfg := collector.CollectConfig{
 		Profile:       "standard",
@@ -629,7 +635,7 @@ func TestTargetCgroupsPassedToCollectors(t *testing.T) {
 		Quiet:         true,
 	}
 
-	orch := New([]collector.Collector{mc}, cfg)
+	orch := newNoHostLock([]collector.Collector{mc}, cfg)
 	_, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -649,7 +655,7 @@ func TestOrchestratorRecoversPanic(t *testing.T) {
 			name:     "good",
 			category: "cpu",
 			tier:     1,
-			data:     &model.CPUData{},
+			data:     &report.CPUData{},
 		},
 		&panicCollector{name: "panicker", category: "cpu"},
 	}
@@ -659,20 +665,20 @@ func TestOrchestratorRecoversPanic(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run should not fail on panic: %v", err)
 	}
 
 	// Good collector result + panic result
-	cpuResults := report.Categories["cpu"]
+	cpuResults := reportData.Categories["cpu"]
 	if len(cpuResults) != 2 {
 		t.Fatalf("cpu results = %d, want 2 (good + panicked)", len(cpuResults))
 	}
 
 	// Find the panic result
-	var panicResult *model.Result
+	var panicResult *report.Result
 	for i := range cpuResults {
 		if cpuResults[i].Collector == "panicker" {
 			panicResult = &cpuResults[i]
@@ -688,15 +694,15 @@ func TestOrchestratorRecoversPanic(t *testing.T) {
 
 type panicCollector struct {
 	name     string
-	category string
+	category report.Category
 }
 
-func (p *panicCollector) Name() string     { return p.name }
-func (p *panicCollector) Category() string { return p.category }
+func (p *panicCollector) Name() string              { return p.name }
+func (p *panicCollector) Category() report.Category { return p.category }
 func (p *panicCollector) Available() collector.Availability {
 	return collector.Availability{Tier: 1}
 }
-func (p *panicCollector) Collect(ctx context.Context, cfg collector.CollectConfig) (*model.Result, error) {
+func (*panicCollector) Collect(_ context.Context, _ collector.CollectConfig) (*report.Result, error) {
 	panic("test panic")
 }
 
@@ -708,7 +714,7 @@ func TestOrchestratorHandlesCollectorError(t *testing.T) {
 			name:     "good",
 			category: "cpu",
 			tier:     1,
-			data:     &model.CPUData{},
+			data:     &report.CPUData{},
 		},
 		&mockCollector{
 			name:     "bad",
@@ -723,20 +729,20 @@ func TestOrchestratorHandlesCollectorError(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	// Good result should exist
-	cpuResults := report.Categories["cpu"]
+	cpuResults := reportData.Categories["cpu"]
 	if len(cpuResults) != 1 {
 		t.Errorf("cpu results = %d, want 1", len(cpuResults))
 	}
 
 	// Bad result should exist with errors
-	memResults := report.Categories["memory"]
+	memResults := reportData.Categories["memory"]
 	if len(memResults) != 1 {
 		t.Fatalf("memory results = %d, want 1", len(memResults))
 	}
@@ -749,7 +755,7 @@ func TestOrchestratorHandlesCollectorError(t *testing.T) {
 
 func TestReportContainsSummary(t *testing.T) {
 	collectors := []collector.Collector{
-		&mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}},
+		&mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -757,21 +763,21 @@ func TestReportContainsSummary(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if report.Summary.Resources == nil {
+	if reportData.Summary.Resources == nil {
 		t.Error("report should have Resources map")
 	}
-	if report.Summary.Anomalies == nil {
+	if reportData.Summary.Anomalies == nil {
 		t.Error("report should have Anomalies slice")
 	}
 	// Health score computed (0-100)
-	if report.Summary.HealthScore < 0 || report.Summary.HealthScore > 100 {
-		t.Errorf("health score = %d, want 0-100", report.Summary.HealthScore)
+	if reportData.Summary.HealthScore < 0 || reportData.Summary.HealthScore > 100 {
+		t.Errorf("health score = %d, want 0-100", reportData.Summary.HealthScore)
 	}
 }
 
@@ -779,7 +785,7 @@ func TestReportContainsSummary(t *testing.T) {
 
 func TestReportMetadata(t *testing.T) {
 	collectors := []collector.Collector{
-		&mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}},
+		&mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -787,36 +793,36 @@ func TestReportMetadata(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if report.Metadata.Tool != "melisa" {
-		t.Errorf("tool = %q, want melisa", report.Metadata.Tool)
+	if reportData.Metadata.Tool != "melisa" {
+		t.Errorf("tool = %q, want melisa", reportData.Metadata.Tool)
 	}
-	if report.Metadata.SchemaVersion != model.SchemaVersion {
-		t.Errorf("schema_version = %q, want %s", report.Metadata.SchemaVersion, model.SchemaVersion)
+	if reportData.Metadata.SchemaVersion != report.SchemaVersion {
+		t.Errorf("schema_version = %q, want %s", reportData.Metadata.SchemaVersion, report.SchemaVersion)
 	}
-	if report.Metadata.Profile != "deep" {
-		t.Errorf("profile = %q, want deep", report.Metadata.Profile)
+	if reportData.Metadata.Profile != "deep" {
+		t.Errorf("profile = %q, want deep", reportData.Metadata.Profile)
 	}
-	if report.Metadata.Duration != "1m0s" {
-		t.Errorf("duration = %q, want 1m0s", report.Metadata.Duration)
+	if reportData.Metadata.Duration != "1m0s" {
+		t.Errorf("duration = %q, want 1m0s", reportData.Metadata.Duration)
 	}
-	if report.Metadata.Timestamp == "" {
+	if reportData.Metadata.Timestamp == "" {
 		t.Error("timestamp should not be empty")
 	}
-	if report.Metadata.Arch == "" {
+	if reportData.Metadata.Arch == "" {
 		t.Error("arch should not be empty")
 	}
-	if report.Metadata.CPUs == 0 {
+	if reportData.Metadata.CPUs == 0 {
 		t.Error("cpus should not be 0")
 	}
 }
 
-// --- focusCategoryMap test ---
+// --- focusCategorySet() test ---
 
 func TestFocusCategoryMap(t *testing.T) {
 	tests := []struct {
@@ -834,12 +840,12 @@ func TestFocusCategoryMap(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.focus, func(t *testing.T) {
-			cat, ok := focusCategoryMap[tt.focus]
+			cat, ok := focusCategorySet()[tt.focus]
 			if !ok {
-				t.Errorf("focus %q not in focusCategoryMap", tt.focus)
+				t.Errorf("focus %q not in focusCategorySet()", tt.focus)
 			}
 			if cat != tt.category {
-				t.Errorf("focusCategoryMap[%q] = %q, want %q", tt.focus, cat, tt.category)
+				t.Errorf("focusCategorySet()[%q] = %q, want %q", tt.focus, cat, tt.category)
 			}
 		})
 	}
@@ -849,7 +855,7 @@ func TestFocusCategoryMap(t *testing.T) {
 
 func TestReportHasObserverOverhead(t *testing.T) {
 	collectors := []collector.Collector{
-		&mockCollector{name: "test", category: "cpu", tier: 1, data: &model.CPUData{}},
+		&mockCollector{name: "test", category: "cpu", tier: 1, data: &report.CPUData{}},
 	}
 
 	cfg := collector.CollectConfig{
@@ -857,13 +863,13 @@ func TestReportHasObserverOverhead(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if report.Metadata.ObserverOverhead == nil {
+	if reportData.Metadata.ObserverOverhead == nil {
 		t.Error("report should include observer overhead")
 	}
 }
@@ -873,19 +879,19 @@ func TestReportHasObserverOverhead(t *testing.T) {
 // timestampCollector records when Collect starts and ends, for phase ordering verification.
 type timestampCollector struct {
 	name      string
-	category  string
+	category  report.Category
 	tier      int
 	delay     time.Duration
 	startedAt time.Time
 	endedAt   time.Time
 }
 
-func (tc *timestampCollector) Name() string     { return tc.name }
-func (tc *timestampCollector) Category() string { return tc.category }
+func (tc *timestampCollector) Name() string              { return tc.name }
+func (tc *timestampCollector) Category() report.Category { return tc.category }
 func (tc *timestampCollector) Available() collector.Availability {
 	return collector.Availability{Tier: tc.tier}
 }
-func (tc *timestampCollector) Collect(ctx context.Context, cfg collector.CollectConfig) (*model.Result, error) {
+func (tc *timestampCollector) Collect(ctx context.Context, _ collector.CollectConfig) (*report.Result, error) {
 	tc.startedAt = time.Now()
 	if tc.delay > 0 {
 		select {
@@ -895,13 +901,13 @@ func (tc *timestampCollector) Collect(ctx context.Context, cfg collector.Collect
 		}
 	}
 	tc.endedAt = time.Now()
-	return &model.Result{
+	return &report.Result{
 		Collector: tc.name,
 		Category:  tc.category,
 		Tier:      tc.tier,
 		StartTime: tc.startedAt,
 		EndTime:   tc.endedAt,
-		Data:      &model.CPUData{},
+		Data:      &report.CPUData{},
 	}, nil
 }
 
@@ -919,8 +925,8 @@ func TestTwoPhaseCollectionOrderTier1BeforeTier2(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -940,7 +946,7 @@ func TestTwoPhaseCollectionOrderTier1BeforeTier2(t *testing.T) {
 
 	// Verify all results are in report
 	totalResults := 0
-	for _, results := range report.Categories {
+	for _, results := range reportData.Categories {
 		totalResults += len(results)
 	}
 	if totalResults != 5 {
@@ -961,7 +967,7 @@ func TestTwoPhaseCollectionTier2RunsInParallel(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
+	orch := newNoHostLock(collectors, cfg)
 	start := time.Now()
 	_, err := orch.Run(context.Background())
 	elapsed := time.Since(start)
@@ -989,14 +995,14 @@ func TestTwoPhaseOnlyTier1NoPhase2(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if len(report.Categories) != 2 {
-		t.Errorf("expected 2 categories, got %d", len(report.Categories))
+	if len(reportData.Categories) != 2 {
+		t.Errorf("expected 2 categories, got %d", len(reportData.Categories))
 	}
 }
 
@@ -1012,14 +1018,14 @@ func TestTwoPhaseOnlyTier2NoTier1(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
-	if len(report.Categories) != 2 {
-		t.Errorf("expected 2 categories, got %d", len(report.Categories))
+	if len(reportData.Categories) != 2 {
+		t.Errorf("expected 2 categories, got %d", len(reportData.Categories))
 	}
 }
 
@@ -1039,14 +1045,14 @@ func TestTwoPhaseInterruptedAfterPhase1(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(ctx)
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(ctx)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	// Phase 1 result should exist
-	if _, ok := report.Categories["cpu"]; !ok {
+	if _, ok := reportData.Categories["cpu"]; !ok {
 		t.Error("Phase 1 cpu results should be present")
 	}
 
@@ -1070,20 +1076,20 @@ func TestTwoPhaseResultsMerged(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
-	report, err := orch.Run(context.Background())
+	orch := newNoHostLock(collectors, cfg)
+	reportData, err := orch.Run(context.Background())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
 	// CPU category should have 2 results (Tier 1 + Tier 2)
-	cpuResults := report.Categories["cpu"]
+	cpuResults := reportData.Categories["cpu"]
 	if len(cpuResults) != 2 {
 		t.Errorf("cpu category should have 2 results (tier 1 + tier 2), got %d", len(cpuResults))
 	}
 
 	// Disk category should have 1 result
-	diskResults := report.Categories["disk"]
+	diskResults := reportData.Categories["disk"]
 	if len(diskResults) != 1 {
 		t.Errorf("disk category should have 1 result, got %d", len(diskResults))
 	}
@@ -1102,9 +1108,9 @@ func TestTwoPhaseResultsMerged(t *testing.T) {
 func TestCollectorsRunInParallel(t *testing.T) {
 	delay := 200 * time.Millisecond
 	collectors := []collector.Collector{
-		&mockCollector{name: "c1", category: "cpu", tier: 1, data: &model.CPUData{}, delay: delay},
-		&mockCollector{name: "c2", category: "memory", tier: 1, data: &model.MemoryData{}, delay: delay},
-		&mockCollector{name: "c3", category: "disk", tier: 1, data: &model.DiskData{}, delay: delay},
+		&mockCollector{name: "c1", category: "cpu", tier: 1, data: &report.CPUData{}, delay: delay},
+		&mockCollector{name: "c2", category: "memory", tier: 1, data: &report.MemoryData{}, delay: delay},
+		&mockCollector{name: "c3", category: "disk", tier: 1, data: &report.DiskData{}, delay: delay},
 	}
 
 	cfg := collector.CollectConfig{
@@ -1112,7 +1118,7 @@ func TestCollectorsRunInParallel(t *testing.T) {
 		Quiet:   true,
 	}
 
-	orch := New(collectors, cfg)
+	orch := newNoHostLock(collectors, cfg)
 	start := time.Now()
 	_, err := orch.Run(context.Background())
 	elapsed := time.Since(start)
@@ -1126,4 +1132,10 @@ func TestCollectorsRunInParallel(t *testing.T) {
 	if elapsed > 500*time.Millisecond {
 		t.Errorf("collectors should run in parallel: took %v (expected < 500ms)", elapsed)
 	}
+}
+
+func newNoHostLock(collectors []collector.Collector, cfg collector.CollectConfig) *Orchestrator {
+	orchestrator := New(collectors, cfg)
+	orchestrator.lockFn = func() (collectionLock, error) { return noHostLock{}, nil }
+	return orchestrator
 }

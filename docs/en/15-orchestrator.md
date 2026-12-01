@@ -104,39 +104,31 @@ Tier 1 collectors return an error when their primary source cannot be read or ho
 | `process_info` | `/proc/<pid>/stat` | `/proc` cannot be listed or holds no readable process |
 | `container_info` | the cgroup given with `--cgroup` | the cgroup does not exist in the hierarchies the metrics are read from |
 
-A collector can also return data together with `errors` when only part of it is unavailable: `process_info` reports that `mem_pct` was not computed without `MemTotal`, and `gpu_pcie` reports an `nvidia-smi` that is installed but fails. Missing optional sources, such as PSI files and sysctls, still appear as zero or absent fields.
+A collector can also return data together with `errors` when only part of it is unavailable: `process_info` reports that `mem_pct` was not computed without `MemTotal`, and `gpu_pcie` reports an `nvidia-smi` that is installed but fails. Optional procfs/sysfs sources, including scheduler sysctls, conntrack counters, and PSI files, report `not_present`, `permission_denied`, or `malformed` with the source path. Unavailable PSI is marked as not measured internally and is skipped by anomaly evaluators; a successfully read PSI zero remains a measured zero.
+
+BCC collectors require `CAP_SYS_ADMIN`, or both `CAP_BPF` and `CAP_PERFMON`; native eBPF uses the same privilege check. Without them, availability is Tier 0 and the collector is skipped with a reason. A BCC tool that exits non-zero keeps any usable partial output and records a bounded one-line `errors` summary classified as an argument, permission, BPF compile/load, Python, or other failure. Executor output truncation sets `truncated` and adds a warning. A stop at the collection deadline is normal and preserves partial output; malformed histogram output is an error, whereas a header or preamble without buckets means no activity.
+
+The CLI and MCP use the same `orchestrator.Collect(ctx, Options)` entry point. It resolves and validates profile, focus, and duration, applies filters and collection limits, selects built-in or injected collectors, runs the two-phase collection, and optionally attaches the AI prompt. Adapters only translate their input into `Options` and serialize the returned report.
+
+`metadata.observer_overhead.child_pids` includes BCC children immediately after process start and keeps them through Phase 2. CPU user/system and voluntary/involuntary context switches are process-wide deltas from `getrusage(RUSAGE_SELF)` and `getrusage(RUSAGE_CHILDREN)`, so they remain available after child exit. Memory combines current self RSS, computed with `os.Getpagesize()`, and peak child RSS from `Maxrss`. Disk read/write byte deltas cover melisa itself. The PID registry is cleared after the overhead snapshot.
 
 ## Collection Profiles
 
-```go
-var Profiles = map[string]Profile{
-    "quick": {
-        Duration:       10 * time.Second,
-        SampleInterval: 1 * time.Second,
-        Timeout:        30 * time.Second,
-        Focus:          []string{},       // No BCC tools
-        BCCTools:       []string{},
-    },
-    "standard": {
-        Duration:       30 * time.Second,
-        SampleInterval: 1 * time.Second,
-        Timeout:        90 * time.Second,
-        Focus:          []string{},
-        BCCTools:       []string{"runqlat", "biolatency", "tcpconnlat", "tcpretrans"},
-    },
-    "deep": {
-        Duration:       60 * time.Second,
-        SampleInterval: 1 * time.Second,
-        Timeout:        180 * time.Second,
-        Focus:          []string{"stacks", "all"},
-        BCCTools:       []string{
-            "runqlat", "runqlen", "biolatency", "biosnoop",
-            "tcpconnlat", "tcpretrans", "tcprtt", "profile",
-            "offcputime", "cachestat", "execsnoop",
-        },
-    },
-}
-```
+| Profile | Interval | Tool selection |
+|---|---:|---|
+| `quick` | 10s | Selected Tier 1 plus biolatency, tcpretrans, opensnoop, and oomkill |
+| `standard` | 30s | All registered tools except 11 expensive tracers |
+| `deep` | 60s | All 67 registered tools, including expensive tracers |
+
+The effective duration is the positive CLI/MCP override or, when it is absent, the profile duration. It configures collector deadlines, `metadata.duration`, and the overall timeout (the duration plus a 30-second grace period). Unknown profiles and focus areas are errors; focus accepts comma-separated category names, `stacks`/`stacktrace`, or `all`. Focus-specific duration maps are not used.
+
+### Host safeguards
+
+Phase 2 startup is limited to two concurrent tools by default (`--max-parallel`, maximum 32). Expensive tools are skipped with a recorded reason when `MemAvailable` is below 1 GiB, load average exceeds twice the CPU count, or CPU PSI some10 exceeds 20%. `--allow-expensive` includes them and overrides preflight. Children receive lower CPU and best-effort I/O priority and `oom_score_adj=500`; host sysctls and workload settings are not changed.
+
+`--time-budget` sets an exact total deadline, while tool startup has a 30-second grace period bounded by the overall context. An abstract Unix socket named `@melisa-collection` prevents simultaneous collections. Abstract sockets are scoped to the network namespace, so containers or other namespaces have independent locks.
+
+`melisa collect --dry-run` renders the same plan as text or JSON: selected and skipped collectors, exact argv, cost class, availability reason, expected duration, and time budget. Preview uses the shared configuration path but does not start processes or load BPF programs.
 
 ## Execution Phases
 

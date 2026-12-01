@@ -54,6 +54,48 @@ ssh root@server "melisa install"
 
 The CLI does not require a configuration file. Tier 2 tools are optional and can be installed with `melisa install`.
 
+### Human-readable summaries
+
+JSON remains the default output format. For an incident summary on screen, use text output or render an existing report:
+
+```bash
+melisa collect --profile quick --format text
+melisa show /tmp/report.json
+melisa show /tmp/report.json --format json
+melisa show /tmp/report.json --flamegraph /tmp/stacks.svg
+```
+
+`--flamegraph` additionally writes an SVG when the saved report contains positive-count stack traces; the usual text or JSON output is unchanged.
+
+```text
+Host prod-01 | kernel 6.8.0 | 8 CPUs | 32 GB | host
+Profile quick | duration 10s | schema 1.1.0 | health 95/100
+Resources:
+  cpu               ok       util= 40.0% sat=  0.0% errors=0
+  memory            ok       util= 50.0% sat=  0.0% errors=0
+Anomalies (0):
+Collector issues:
+  none
+Next commands:
+  melisa collect --profile standard -o followup.json
+```
+
+Lines are limited to 100 columns. Color is used only on a terminal, never for files or when `NO_COLOR` is set.
+
+### Exit codes for automation
+
+Anomalies and partial reports do not change the default successful exit status. Opt in with `--fail-on=warning` or `--fail-on=critical`; the report is written before the status is returned.
+
+| Condition | Default codes | `--nagios` |
+|---|---:|---:|
+| Healthy / threshold not met | 0 | 0 |
+| Warning (`--fail-on=warning`) | 1 | 1 |
+| Critical anomaly | 2 | 2 |
+| Partial report or unmet critical threshold | 3 | 3 |
+| Collection error (`--fail-on` set) | 4 | 3 |
+
+Example: `melisa collect --profile quick --fail-on=critical -o report.json`.
+
 ---
 
 ## MCP Server
@@ -77,10 +119,10 @@ melisa includes a built-in [Model Context Protocol](https://modelcontextprotocol
 
 | Tool | What it does |
 |------|-------------|
-| `get_health` | Tier 1 collection with health score and anomalies |
-| `collect_metrics` | Collection using a selected `profile`, with optional `focus` and `pid` filters |
+| `get_health` | Explicit Tier 1 collection with health score, anomalies, real load average, and CPU saturation |
+| `collect_metrics` | Summary-first collection; optional `focus`, `duration`, `pid`, `detail`, and `max_events` |
 | `explain_anomaly` | Possible causes and suggested actions for an anomaly ID |
-| `list_anomalies` | Explanation IDs for 37 active rules and 3 legacy IDs retained for compatibility |
+| `list_anomalies` | Explanation IDs for 37 active rules and 3 legacy IDs, with an explicit `legacy` flag |
 
 ### Typical AI Workflow
 
@@ -92,8 +134,8 @@ Agent                              melisa
   ├── explain_anomaly ─────────────►  │  "Possible causes, what to check, suggested actions..."
   │   anomaly_id: cpu_utilization     │
   │                                   │
-  ├── collect_metrics ─────────────►  │  JSON: available BCC tools, histograms,
-  │   profile: standard               │  events, stack traces, AI prompt
+  ├── collect_metrics ─────────────►  │  Summary: health, anomalies, recommendations,
+  │   detail: full                    │  collector errors; full JSON only on request
   │                                   │
   └── (agent analyzes & recommends)   │
 ```
@@ -116,11 +158,15 @@ Tier 2: 67 BCC tools — runqlat, biolatency, tcpconnlat, etc.
 
 Tier 3: Native eBPF (cilium/ebpf) — tcpretrans kprobe
         Root + kernel ≥ 5.8 + BTF. Does not require BCC for this collector.
+        Committed bpf2go bindings and amd64/arm64 objects are embedded in normal builds and go install.
+        Regenerate with `make generate` (non-privileged Docker, pinned clang/LLVM and per-arch vmlinux.h).
 ```
 
 Collection runs in **two phases** to reduce observer effect on Tier 1 baselines:
 1. **Phase 1** — Tier 1 collectors capture baselines before BCC/eBPF startup
 2. **Phase 2** — available BCC/eBPF tools run in parallel; their own activity can still affect the system
+
+`metadata.observer_overhead.child_pids` retains BCC PIDs through Phase 2 for self-event filtering. CPU and context switches are process-wide deltas from `getrusage` for melisa and reaped children; memory combines current self RSS (using the host page size) with peak child RSS. Disk I/O fields cover melisa itself.
 
 ### Report Structure
 
@@ -128,7 +174,7 @@ Collection runs in **two phases** to reduce observer effect on Tier 1 baselines:
 |---------|---------|
 | `summary.health_score` | Heuristic weighted 0-100 score (CPU 1.5x, Memory 1.5x, Disk 1.0x, Network 1.0x) |
 | `summary.anomalies[]` | Threshold hits with severity, metric, value, threshold |
-| `summary.resources` | USE metrics per resource (utilization, saturation, errors) |
+| `summary.resources` | USE metrics per resource (utilization, saturation, errors). Saturation is a percentage/rate: disk average queue relative to queue capacity, network drop/overflow/retransmit rates, and container throttling during the window |
 | `summary.recommendations[]` | Suggested commands with `type` (fix/optimization) and evidence; review before applying |
 | `categories.*` | Raw data: histograms, events, stack traces per subsystem |
 | `ai_context.prompt` | Dynamic prompt with system context and 27 anti-patterns |
@@ -140,10 +186,19 @@ Collection runs in **two phases** to reduce observer effect on Tier 1 baselines:
 | Profile | Target collection interval | What runs | Purpose |
 |---------|---------------------------|-----------|---------|
 | **quick** | 10s | Selected Tier 1 collectors + biolatency, tcpretrans, opensnoop, oomkill | Short health snapshot |
-| **standard** | 30s | All available Tier 1 and registered BCC tools | Broader diagnostic report |
-| **deep** | 60s | Standard set plus memleak, biostacks, wakeuptime, biotop and other extras | Additional stack and event data |
+| **standard** | 30s | Tier 1 and registered BCC tools except 11 expensive tracers | Broader diagnostic report |
+| **deep** | 60s | All 67 registered tools, including expensive tracers | Additional stack and event data |
 
-The intervals control collection, not the total command runtime. Tool startup, external utilities, and shutdown can make a run longer.
+The intervals control collection, not the total command runtime. Tool startup, external utilities, and shutdown can make a run longer. A positive `--duration` override (for example `--duration 2s`) is used for collector deadlines, the overall timeout (duration plus a 30-second grace period), and `metadata.duration`. Unknown profiles and focus areas are rejected with the valid names. Focus accepts comma-separated `cpu`, `memory`, `disk`, `network`, `process`, `container`, `stacks`/`stacktrace`, or `all`.
+
+Host safeguards: Tier 2/3 startup is limited to 2 tools by default (`--max-parallel`, maximum 32). Expensive tracers are skipped when `MemAvailable` is below 1 GiB, load average exceeds 2×CPU count, or CPU PSI some10 exceeds 20%; the reason is recorded in `errors`. `--allow-expensive` includes them and overrides preflight. Children get lower CPU/I/O priority and `oom_score_adj=500`. `--time-budget 45s` enforces the total deadline. An abstract Unix socket rejects simultaneous collections with `another collection is running`; its scope is one network namespace.
+
+Preview the selected tools, exact argv, cost classes, availability, skip reasons, and expected duration without starting processes or loading BPF programs:
+
+```bash
+melisa collect --profile quick --duration 2s --dry-run
+melisa collect --profile deep --dry-run --format json -o plan.json
+```
 
 ```bash
 # Quick health check
@@ -158,11 +213,16 @@ sudo melisa collect --profile deep --focus disk -o report.json
 # Profile a specific process
 sudo melisa collect --profile standard --pid 12345 -o app.json
 
-# Profile a container
+# Profile a container (relative or absolute v1/v2 cgroup paths are accepted)
 sudo melisa collect --profile standard --cgroup /system.slice/nginx.service -o nginx.json
+# Equivalent absolute v1 form: --cgroup /sys/fs/cgroup/cpu/system.slice/nginx.service
+
+# Raise or lower the BCC/native per-collector event cap (0 = 1000, maximum 100000)
+sudo melisa collect --profile standard --max-events 5000 -o app.json
 
 # Compare before/after a change
 melisa diff before.json after.json -o diff.json
+melisa diff before.json after.json --json  # deterministic JSON on stdout, with host/profile/schema warnings
 ```
 
 ---
@@ -192,7 +252,8 @@ Rate-based rules use two-point sampling (delta over interval) to distinguish cur
 | tcp_rcvq_drop | 1/s | 100/s | /proc/net/netstat (rate) |
 | tcp_zero_window_drop | 1/s | 50/s | /proc/net/netstat (rate) |
 | listen_queue_saturation | 70% | 90% | ss -tnl fill % |
-| irq_imbalance | 5x | 20x | /proc/softirqs (rate) |
+| irq_imbalance | 5x | 20x | /proc/softirqs (active multi-queue CPUs with meaningful traffic) |
+| cpu_throttling | 10% periods | 50% periods | cgroup cpu.stat (two-point window) |
 | gpu_nic_cross_numa | 1 pair | 1 pair | sysfs PCI NUMA |
 | ... and 16 more (BCC histograms, PSI, container, NIC, UDP) | | | |
 
@@ -282,7 +343,7 @@ internal/
   └── installer/       Distro detection, package installation
 ```
 
-**Security**: BCC binaries are checked for root ownership, allowed paths, symlinks, and world-writable permissions. External tools are executed without a shell. Stdout is capped at 50MB per BCC tool.
+**Security**: BCC binaries are checked for root ownership, allowed paths, symlinks, group/world-writable permissions, and writable parent directories (sticky parents such as `/tmp` are allowed). `/snap/bin` is not an allowed tool path. External tools are executed without a shell using a fixed PATH, an empty HOME, and `PYTHONNOUSERSITE=1`. Stdout is capped at 50MB per BCC tool. AI prompts mark process names, paths, hostnames, command lines, and kernel logs as untrusted data rather than instructions; PID-filtered and host-wide BCC tools are listed explicitly.
 
 ---
 
@@ -294,6 +355,15 @@ internal/
 | **Tier 1** | Linux procfs/sysfs | Core reads usually need no root; external utilities and some metrics depend on permissions |
 | **Tier 2** | Root + bcc-tools | `sudo melisa install` handles installation; some distros also need kernel headers |
 | **Tier 3** | Root + kernel ≥ 5.8 with BTF | Falls back to Tier 2 when the native collector is unavailable |
+
+### Machine-readable readiness
+
+```bash
+melisa capabilities --json
+melisa capabilities --json --require-tier 2
+```
+
+JSON includes the effective UID and `CapEff` bits for `CAP_BPF`, `CAP_PERFMON`, and `CAP_SYS_ADMIN`, lockdown mode, BPF-related sysctl values, tracefs/debugfs, BTF, the BCC version and all 67 tool availability entries, and embedded native objects. `achievable_tier` reflects actual privileges and host restrictions, not just kernel features. `--require-tier` prints the result first and returns a non-zero status if the requested tier is unavailable.
 
 ### Integration Test Targets
 
@@ -346,8 +416,10 @@ Please open an issue first to discuss significant changes.
 |---------|-----|
 | `tool "X" not found` | `sudo melisa install` |
 | `binary "X" not owned by root` | `chown root:root /usr/sbin/X-bpfcc` |
-| Empty histogram data | Normal — no events during window |
-| `exit status 1` from BCC tool | Check `dmesg` for BPF errors |
+| Empty histogram data with no `errors` | Normal — no events during window |
+| Empty histogram/events with `errors` | Read the bounded collector error: argument, permission, BPF, Python, parse, or other non-zero-exit failure |
+| BCC collector skipped for privileges | Run with `CAP_SYS_ADMIN`, or with both `CAP_BPF` and `CAP_PERFMON`; root normally supplies the required capabilities |
+| `exit status 1` from BCC tool | Check the collector `errors` and `dmesg` for BPF errors |
 
 ---
 
@@ -358,7 +430,7 @@ Please open an issue first to discuss significant changes.
 - **No automatic proof of causality.** Anomalies are independent threshold checks. Correlating them into a root-cause chain requires additional analysis.
 - **Heuristic scoring.** Health Score is a weighted heuristic summary, not a calibrated measure of failure probability or overall system health.
 - **Recommendations require review.** Suggested sysctls and commands may not be appropriate for every workload; validate them before applying to production.
-- **Environment-dependent collection.** BCC tools require root, compatible kernel/BCC versions, and sometimes kernel headers. Tier 1 output can be partial when external utilities, files, or permissions are unavailable. When a collector's primary source, such as `/proc/stat` or `/proc/meminfo`, cannot be read, its result carries the reason in `errors` with `data: null`, and the analysis skips it instead of treating missing data as zero. Missing optional sources, such as PSI files and sysctls, are not yet reported this way.
+- **Environment-dependent collection.** BCC tools require root, compatible kernel/BCC versions, and sometimes kernel headers. Tier 1 output can be partial when external utilities, files, or permissions are unavailable. When a collector's primary source, such as `/proc/stat` or `/proc/meminfo`, cannot be read, its result carries the reason in `errors` with `data: null`, and the analysis skips it instead of treating missing data as zero. Missing optional procfs/sysfs sources, such as scheduler sysctls, conntrack counters, and PSI files, are reported in `errors` with an availability kind and path. Anomaly evaluators skip unavailable PSI instead of treating it as measured zero pressure.
 - **System-level only.** melisa does not explain application-internal causes. Use application profilers and traces for that analysis.
 - **NVIDIA GPUs only.** AMD ROCm support is not implemented.
 

@@ -6,14 +6,13 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // MemoryCollector gathers memory metrics from procfs (Tier 1).
@@ -26,15 +25,16 @@ func NewMemoryCollector(procRoot, sysRoot string) *MemoryCollector {
 	return &MemoryCollector{procRoot: procRoot, sysRoot: sysRoot}
 }
 
-func (c *MemoryCollector) Name() string     { return "memory_info" }
-func (c *MemoryCollector) Category() string { return "memory" }
+func (*MemoryCollector) Name() string              { return string(report.CollectorMemoryInfo) }
+func (*MemoryCollector) Category() report.Category { return report.CategoryMemory }
 func (c *MemoryCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
 	start := time.Now()
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
+	var resultErrors sourceErrors
 
 	// /proc/meminfo
 	if err := c.parseMeminfo(data); err != nil {
@@ -56,28 +56,28 @@ func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	c.computeReclaimRates(data, vmstat1, vmstat2, interval.Seconds())
 
 	// vm.* sysctl settings
-	data.Swappiness = readSysctlInt(c.procRoot, "sys/vm/swappiness")
-	data.OvercommitMemory = readSysctlInt(c.procRoot, "sys/vm/overcommit_memory")
-	data.OvercommitRatio = readSysctlInt(c.procRoot, "sys/vm/overcommit_ratio")
-	data.DirtyRatio = readSysctlInt(c.procRoot, "sys/vm/dirty_ratio")
-	data.DirtyBackgroundRatio = readSysctlInt(c.procRoot, "sys/vm/dirty_background_ratio")
+	setSysctlInt(c.procRoot, "sys/vm/swappiness", &data.Swappiness, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/overcommit_memory", &data.OvercommitMemory, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/overcommit_ratio", &data.OvercommitRatio, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/dirty_ratio", &data.DirtyRatio, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/dirty_background_ratio", &data.DirtyBackgroundRatio, &resultErrors)
 
 	// min_free_kbytes
-	data.MinFreeKbytes = readSysctlInt(c.procRoot, "sys/vm/min_free_kbytes")
+	setSysctlInt(c.procRoot, "sys/vm/min_free_kbytes", &data.MinFreeKbytes, &resultErrors)
 
 	// Transparent Huge Pages
 	data.THPEnabled = c.readTHPEnabled()
 	data.THPDefrag = c.readTHPDefrag()
 
 	// Additional vm.* sysctls
-	data.WatermarkScaleFactor = readSysctlInt(c.procRoot, "sys/vm/watermark_scale_factor")
-	data.DirtyExpireCentisecs = readSysctlInt(c.procRoot, "sys/vm/dirty_expire_centisecs")
-	data.DirtyWritebackCentisecs = readSysctlInt(c.procRoot, "sys/vm/dirty_writeback_centisecs")
-	data.ZoneReclaimMode = readSysctlInt(c.procRoot, "sys/vm/zone_reclaim_mode")
-	data.SchedNumaBalancing = readSysctlInt(c.procRoot, "sys/kernel/sched_numa_balancing")
+	setSysctlInt(c.procRoot, "sys/vm/watermark_scale_factor", &data.WatermarkScaleFactor, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/dirty_expire_centisecs", &data.DirtyExpireCentisecs, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/dirty_writeback_centisecs", &data.DirtyWritebackCentisecs, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/vm/zone_reclaim_mode", &data.ZoneReclaimMode, &resultErrors)
+	setSysctlInt(c.procRoot, "sys/kernel/sched_numa_balancing", &data.SchedNumaBalancing, &resultErrors)
 
 	// PSI memory pressure
-	c.parsePSI(data)
+	resultErrors.add(c.parsePSI(data))
 
 	// /proc/buddyinfo
 	data.BuddyInfo = c.parseBuddyinfo()
@@ -85,20 +85,21 @@ func (c *MemoryCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	// NUMA stats (with distance matrix and CPU list)
 	data.NUMANodes = c.parseNUMAStats()
 
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
 		StartTime: start,
 		EndTime:   time.Now(),
 		Data:      data,
+		Errors:    resultErrors,
 	}, nil
 }
 
 // parseMeminfo fills data from /proc/meminfo. It returns an error when the
 // file cannot be read or has no valid MemTotal, since every memory metric
 // is relative to it.
-func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) error {
+func (c *MemoryCollector) parseMeminfo(data *report.MemoryData) error {
 	path := filepath.Join(c.procRoot, "meminfo")
 	f, err := os.Open(path)
 	if err != nil {
@@ -162,14 +163,14 @@ func (c *MemoryCollector) parseMeminfo(data *model.MemoryData) error {
 
 // parseVmstatFull reads /proc/vmstat, populates MemoryData fields AND returns raw counters for rate computation.
 // This is used for the second sample (after the interval sleep).
-func (c *MemoryCollector) parseVmstatFull(data *model.MemoryData) map[string]int64 {
+func (c *MemoryCollector) parseVmstatFull(data *report.MemoryData) map[string]int64 {
 	f, err := os.Open(filepath.Join(c.procRoot, "vmstat"))
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = f.Close() }()
 
-	r := &model.ReclaimStats{}
+	r := &report.ReclaimStats{}
 	raw := make(map[string]int64)
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -214,6 +215,10 @@ func (c *MemoryCollector) parseVmstatFull(data *model.MemoryData) map[string]int
 			r.THPSplitPage = val
 			raw[fields[0]] = val
 		}
+		if strings.HasPrefix(fields[0], "allocstall_") {
+			r.AllocstallTotal += val
+			raw["allocstall_total"] = r.AllocstallTotal
+		}
 	}
 	data.Reclaim = r
 	return raw
@@ -238,12 +243,16 @@ func (c *MemoryCollector) parseVmstatRaw() map[string]int64 {
 		case "pgscan_direct", "compact_stall", "thp_split_page", "allocstall_normal":
 			m[fields[0]], _ = strconv.ParseInt(fields[1], 10, 64)
 		}
+		if strings.HasPrefix(fields[0], "allocstall_") {
+			value, _ := strconv.ParseInt(fields[1], 10, 64)
+			m["allocstall_total"] += value
+		}
 	}
 	return m
 }
 
 // computeReclaimRates computes per-second rates for reclaim counters.
-func (c *MemoryCollector) computeReclaimRates(data *model.MemoryData, v1, v2 map[string]int64, secs float64) {
+func (*MemoryCollector) computeReclaimRates(data *report.MemoryData, v1, v2 map[string]int64, secs float64) {
 	if data == nil || data.Reclaim == nil || v1 == nil || v2 == nil || secs <= 0 {
 		return
 	}
@@ -255,43 +264,6 @@ func (c *MemoryCollector) computeReclaimRates(data *model.MemoryData, v1, v2 map
 	}
 	if d := v2["thp_split_page"] - v1["thp_split_page"]; d > 0 {
 		data.Reclaim.THPSplitRate = float64(d) / secs
-	}
-}
-
-func (c *MemoryCollector) parsePSI(data *model.MemoryData) {
-	f, err := os.Open(filepath.Join(c.procRoot, "pressure", "memory"))
-	if err != nil {
-		return // PSI not available (kernel < 4.20)
-	}
-	defer func() { _ = f.Close() }()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := scanner.Text()
-		// Format: "some avg10=0.00 avg60=0.00 avg300=0.00 total=0"
-		// Format: "full avg10=0.00 avg60=0.00 avg300=0.00 total=0"
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		prefix := fields[0]
-		for _, field := range fields[1:] {
-			parts := strings.SplitN(field, "=", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			val, _ := strconv.ParseFloat(parts[1], 64)
-			switch {
-			case prefix == "some" && parts[0] == "avg10":
-				data.PSISome10 = val
-			case prefix == "some" && parts[0] == "avg60":
-				data.PSISome60 = val
-			case prefix == "full" && parts[0] == "avg10":
-				data.PSIFull10 = val
-			case prefix == "full" && parts[0] == "avg60":
-				data.PSIFull60 = val
-			}
-		}
 	}
 }
 
@@ -359,89 +331,85 @@ func (c *MemoryCollector) parseBuddyinfo() map[string][]int {
 	return result
 }
 
-func (c *MemoryCollector) parseNUMAStats() []model.NUMANode {
+func (c *MemoryCollector) parseNUMAStats() []report.NUMANode {
 	nodesDir := filepath.Join(c.sysRoot, "devices", "system", "node")
 	entries, err := os.ReadDir(nodesDir)
 	if err != nil {
 		return nil
 	}
-
-	var nodes []model.NUMANode
+	var nodes []report.NUMANode
 	for _, entry := range entries {
-		if !strings.HasPrefix(entry.Name(), "node") {
+		nodeNum, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "node"))
+		if !strings.HasPrefix(entry.Name(), "node") || err != nil {
 			continue
 		}
-		numStr := strings.TrimPrefix(entry.Name(), "node")
-		nodeNum, err := strconv.Atoi(numStr)
-		if err != nil {
-			continue
-		}
-
-		nodePath := filepath.Join(nodesDir, entry.Name())
-		node := model.NUMANode{Node: nodeNum}
-
-		// Parse meminfo_extra
-		if f, err := os.Open(filepath.Join(nodePath, "meminfo")); err == nil {
-			scanner := bufio.NewScanner(f)
-			for scanner.Scan() {
-				line := scanner.Text()
-				parts := strings.Fields(line)
-				if len(parts) < 4 {
-					continue
-				}
-				val, _ := strconv.ParseInt(parts[3], 10, 64)
-				valBytes := val * 1024
-				switch {
-				case strings.Contains(line, "MemTotal"):
-					node.MemTotalBytes = valBytes
-				case strings.Contains(line, "MemFree"):
-					node.MemFreeBytes = valBytes
-				}
-			}
-			_ = f.Close()
-		}
-
-		// Parse numastat
-		if f, err := os.Open(filepath.Join(nodePath, "numastat")); err == nil {
-			scanner := bufio.NewScanner(f)
-			for scanner.Scan() {
-				fields := strings.Fields(scanner.Text())
-				if len(fields) != 2 {
-					continue
-				}
-				val, _ := strconv.ParseInt(fields[1], 10, 64)
-				switch fields[0] {
-				case "numa_hit":
-					node.NumaHit = val
-				case "numa_miss":
-					node.NumaMiss = val
-				case "numa_foreign":
-					node.NumaForeign = val
-				}
-			}
-			_ = f.Close()
-		}
-
-		// Compute miss ratio
-		total := node.NumaHit + node.NumaMiss
-		if total > 0 {
-			node.MissRatio = float64(node.NumaMiss) / float64(total) * 100
-		}
-
-		// Distance matrix
-		if distData, err := os.ReadFile(filepath.Join(nodePath, "distance")); err == nil {
-			for _, s := range strings.Fields(strings.TrimSpace(string(distData))) {
-				v, _ := strconv.Atoi(s)
-				node.Distance = append(node.Distance, v)
-			}
-		}
-
-		// CPU list
-		if cpuData, err := os.ReadFile(filepath.Join(nodePath, "cpulist")); err == nil {
-			node.CPUs = strings.TrimSpace(string(cpuData))
-		}
-
-		nodes = append(nodes, node)
+		nodes = append(nodes, readNUMANode(filepath.Join(nodesDir, entry.Name()), nodeNum))
 	}
 	return nodes
+}
+
+func readNUMANode(nodePath string, nodeNum int) report.NUMANode {
+	node := report.NUMANode{Node: nodeNum}
+	readNUMAMeminfo(nodePath, &node)
+	readNUMAStat(nodePath, &node)
+	if total := node.NumaHit + node.NumaMiss; total > 0 {
+		node.MissRatio = float64(node.NumaMiss) / float64(total) * 100
+	}
+	if data, err := os.ReadFile(filepath.Join(nodePath, "distance")); err == nil {
+		for value := range strings.FieldsSeq(string(data)) {
+			parsed, _ := strconv.Atoi(value)
+			node.Distance = append(node.Distance, parsed)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(nodePath, "cpulist")); err == nil {
+		node.CPUs = strings.TrimSpace(string(data))
+	}
+	return node
+}
+
+func readNUMAMeminfo(nodePath string, node *report.NUMANode) {
+	file, err := os.Open(filepath.Join(nodePath, "meminfo"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := scanner.Text()
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		value, _ := strconv.ParseInt(fields[3], 10, 64)
+		switch {
+		case strings.Contains(line, "MemTotal"):
+			node.MemTotalBytes = value * 1024
+		case strings.Contains(line, "MemFree"):
+			node.MemFreeBytes = value * 1024
+		}
+	}
+}
+
+func readNUMAStat(nodePath string, node *report.NUMANode) {
+	file, err := os.Open(filepath.Join(nodePath, "numastat"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) != 2 {
+			continue
+		}
+		value, _ := strconv.ParseInt(fields[1], 10, 64)
+		switch fields[0] {
+		case "numa_hit":
+			node.NumaHit = value
+		case "numa_miss":
+			node.NumaMiss = value
+		case "numa_foreign":
+			node.NumaForeign = value
+		}
+	}
 }

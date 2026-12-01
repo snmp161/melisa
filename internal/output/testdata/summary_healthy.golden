@@ -1,0 +1,12 @@
+Host prod-01 | kernel 6.8.0 | 8 CPUs | 32 GB | host
+Profile quick | duration 10s | schema 1.1.0 | health 95/100
+Resources:
+  cpu               ok       util= 40.0% sat=  0.0% errors=0
+  memory            ok       util= 50.0% sat=  0.0% errors=0
+  disk              ok       util= 20.0% sat=  1.0% errors=0
+  network           ok       util=  0.0% sat=  0.0% errors=0
+Anomalies (0):
+Collector issues:
+  none
+Next commands:
+  melisa collect --profile standard -o followup.json

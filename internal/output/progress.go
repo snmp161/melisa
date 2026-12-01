@@ -3,50 +3,28 @@ package output
 
 import (
 	"fmt"
-	"os"
 	"time"
+
+	"github.com/snmp161/melisa/internal/logging"
 )
 
-// Progress reports collection status to stderr.
+// Progress reports collection status through the configured logger.
 type Progress struct {
 	enabled bool
-	verbose bool
 	start   time.Time
+	logger  *logging.Logger
 }
 
-// NewProgress creates a Progress reporter. Set enabled=false for --quiet mode.
-func NewProgress(enabled bool) *Progress {
-	return &Progress{
-		enabled: enabled,
-		start:   time.Now(),
-	}
+// NewProgressWithLogger creates a Progress reporter with an injected logger.
+func NewProgressWithLogger(logger *logging.Logger, enabled bool) *Progress {
+	return &Progress{enabled: enabled, start: time.Now(), logger: logger}
 }
 
-// NewVerboseProgress creates a Progress reporter with debug logging enabled.
-func NewVerboseProgress(enabled, verbose bool) *Progress {
-	return &Progress{
-		enabled: enabled || verbose, // verbose implies enabled
-		verbose: verbose,
-		start:   time.Now(),
-	}
-}
-
-// Log prints a progress message to stderr if enabled.
-func (p *Progress) Log(format string, args ...interface{}) {
+// Log prints a progress message if enabled.
+func (p *Progress) Log(format string, args ...any) {
 	if !p.enabled {
 		return
 	}
 	elapsed := time.Since(p.start).Round(time.Millisecond)
-	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "[%s] %s\n", elapsed, msg)
-}
-
-// Debug prints a debug message to stderr if verbose is enabled.
-func (p *Progress) Debug(format string, args ...interface{}) {
-	if !p.verbose {
-		return
-	}
-	elapsed := time.Since(p.start).Round(time.Millisecond)
-	msg := fmt.Sprintf(format, args...)
-	fmt.Fprintf(os.Stderr, "[%s] DEBUG: %s\n", elapsed, msg)
+	p.logger.Infof("[%s] %s", elapsed, fmt.Sprintf(format, args...))
 }

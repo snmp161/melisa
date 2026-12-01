@@ -110,6 +110,10 @@ Utilization% = IOTimeMs / 10
 
 If IOTimeMs = 1000 (1 second), the disk was 100% busy.
 
+### AvgLatencyMs — iostat-compatible await
+
+`AvgLatencyMs` is computed from the read and write tick fields, like iostat's `r_await` and `w_await`: `(delta read ticks + delta write ticks) / (delta read operations + delta write operations)`. Discard and flush time and in-flight I/O at the sample boundaries do not distort this value. `WeightedIOMs` is kept separately for queue-depth analysis.
+
 ### WeightedIOMs — Latency × Depth
 
 `WeightedIOMs` = sum of (time spent × number of I/Os). It captures both latency and queue depth. High weighted IO time with low IO count = each operation is slow.

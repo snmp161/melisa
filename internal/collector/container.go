@@ -5,13 +5,13 @@ package collector
 import (
 	"context"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // ContainerCollector detects container environments and cgroup metrics (Tier 1).
@@ -24,15 +24,15 @@ func NewContainerCollector(procRoot, sysRoot string) *ContainerCollector {
 	return &ContainerCollector{procRoot: procRoot, sysRoot: sysRoot}
 }
 
-func (c *ContainerCollector) Name() string     { return "container_info" }
-func (c *ContainerCollector) Category() string { return "container" }
+func (*ContainerCollector) Name() string              { return string(report.CollectorContainerInfo) }
+func (*ContainerCollector) Category() report.Category { return report.CategoryContainer }
 func (c *ContainerCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *ContainerCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *ContainerCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
 	start := time.Now()
-	data := &model.ContainerData{}
+	data := &report.ContainerData{}
 
 	// Detect container runtime
 	data.Runtime = c.detectRuntime()
@@ -69,7 +69,42 @@ func (c *ContainerCollector) Collect(ctx context.Context, cfg CollectConfig) (*m
 		c.collectCgroupV1MetricsFromPath(data, cfg.TargetCgroups)
 	}
 
-	return &model.Result{
+	if data.CPUQuota > 0 && data.CPUPeriod > 0 && data.CPUPeriods > 0 {
+		interval := cfg.SampleInterval
+		if interval <= 0 {
+			interval = time.Second
+		}
+		select {
+		case <-time.After(interval):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+
+		firstPeriods := data.CPUPeriods
+		firstThrottled := data.CPUThrottledPeriods
+		firstThrottledTime := data.CPUThrottledTime
+		second := &report.ContainerData{CgroupVersion: data.CgroupVersion}
+		switch data.CgroupVersion {
+		case 2:
+			c.collectCgroupV2MetricsFromPath(second, cfg.TargetCgroups)
+		case 1:
+			c.collectCgroupV1MetricsFromPath(second, cfg.TargetCgroups)
+		}
+		periodsDelta := windowDelta(firstPeriods, second.CPUPeriods)
+		throttledDelta := windowDelta(firstThrottled, second.CPUThrottledPeriods)
+		timeDelta := windowDelta(firstThrottledTime, second.CPUThrottledTime)
+		data.CPUPeriods = second.CPUPeriods
+		data.CPUThrottledPeriods = second.CPUThrottledPeriods
+		data.CPUThrottledTime = second.CPUThrottledTime
+		if periodsDelta > 0 && throttledDelta >= 0 && timeDelta >= 0 {
+			data.CPUPeriodsDelta = periodsDelta
+			data.CPUThrottledPeriodsDelta = throttledDelta
+			data.CPUThrottledTimeDelta = timeDelta
+			data.CPUWindowSeconds = interval.Seconds()
+		}
+	}
+
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
@@ -77,6 +112,13 @@ func (c *ContainerCollector) Collect(ctx context.Context, cfg CollectConfig) (*m
 		EndTime:   time.Now(),
 		Data:      data,
 	}, nil
+}
+
+func windowDelta(before, after int64) int64 {
+	if after < before {
+		return -1
+	}
+	return after - before
 }
 
 // detectRuntime checks common indicators for container environments.
@@ -127,7 +169,7 @@ func (c *ContainerCollector) readCgroupPath() string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		parts := strings.SplitN(line, ":", 3)
 		if len(parts) == 3 {
 			return parts[2]
@@ -148,8 +190,8 @@ func (c *ContainerCollector) extractContainerID(cgroupPath string) string {
 	// Docker: /docker/<id> or /system.slice/docker-<id>.scope
 	// K8s: /kubepods/pod<uid>/<id>
 	parts := strings.Split(cgroupPath, "/")
-	for i := len(parts) - 1; i >= 0; i-- {
-		part := parts[i]
+	for _, part := range slices.Backward(parts) {
+
 		// Container IDs are 64-char hex strings
 		if len(part) == 64 && isHex(part) {
 			return part
@@ -176,7 +218,7 @@ func isHex(s string) bool {
 }
 
 // collectCgroupV2MetricsFromPath reads cgroup v2 metrics, optionally from a specific cgroup path.
-func (c *ContainerCollector) collectCgroupV2MetricsFromPath(data *model.ContainerData, targetCgroups []string) {
+func (c *ContainerCollector) collectCgroupV2MetricsFromPath(data *report.ContainerData, targetCgroups []string) {
 	cgroupBase := filepath.Join(c.sysRoot, "fs", "cgroup")
 	if len(targetCgroups) > 0 {
 		cgroupBase = filepath.Join(c.sysRoot, "fs", "cgroup", targetCgroups[0])
@@ -194,12 +236,14 @@ func (c *ContainerCollector) collectCgroupV2MetricsFromPath(data *model.Containe
 
 	// CPU throttling: cpu.stat
 	cpuStat := c.readCgroupFile(cgroupBase, "cpu.stat")
-	for _, line := range strings.Split(cpuStat, "\n") {
+	for line := range strings.SplitSeq(cpuStat, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			continue
 		}
 		switch fields[0] {
+		case "nr_periods":
+			data.CPUPeriods, _ = strconv.ParseInt(fields[1], 10, 64)
 		case "nr_throttled":
 			data.CPUThrottledPeriods, _ = strconv.ParseInt(fields[1], 10, 64)
 		case "throttled_usec":
@@ -217,7 +261,7 @@ func (c *ContainerCollector) collectCgroupV2MetricsFromPath(data *model.Containe
 }
 
 // collectCgroupV1MetricsFromPath reads cgroup v1 metrics, optionally from a specific cgroup path.
-func (c *ContainerCollector) collectCgroupV1MetricsFromPath(data *model.ContainerData, targetCgroups []string) {
+func (c *ContainerCollector) collectCgroupV1MetricsFromPath(data *report.ContainerData, targetCgroups []string) {
 	cgroupBase := filepath.Join(c.sysRoot, "fs", "cgroup")
 	// For v1, target cgroup path is appended to each controller subdirectory
 	cgroupSuffix := ""
@@ -234,12 +278,14 @@ func (c *ContainerCollector) collectCgroupV1MetricsFromPath(data *model.Containe
 
 	// CPU throttling
 	throttleStat := c.readCgroupFile(cpuDir, "cpu.stat")
-	for _, line := range strings.Split(throttleStat, "\n") {
+	for line := range strings.SplitSeq(throttleStat, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
 			continue
 		}
 		switch fields[0] {
+		case "nr_periods":
+			data.CPUPeriods, _ = strconv.ParseInt(fields[1], 10, 64)
 		case "nr_throttled":
 			data.CPUThrottledPeriods, _ = strconv.ParseInt(fields[1], 10, 64)
 		case "throttled_time":

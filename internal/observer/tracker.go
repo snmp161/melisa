@@ -45,6 +45,13 @@ func (t *PIDTracker) Remove(pid int) {
 	t.mu.Unlock()
 }
 
+// Clear unregisters all child PIDs after the collection phase and overhead snapshot.
+func (t *PIDTracker) Clear() {
+	t.mu.Lock()
+	clear(t.children)
+	t.mu.Unlock()
+}
+
 // IsOwnPID returns true if pid is melisa itself or any tracked child.
 func (t *PIDTracker) IsOwnPID(pid int) bool {
 	if pid == t.selfPID {

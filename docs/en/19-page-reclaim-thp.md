@@ -79,7 +79,7 @@ direct_ratio      = pgscan_direct / (pgscan_direct + pgscan_kswapd)
 - `direct_ratio > 0.7` — severe. Applications are stalling.
 
 `allocstall_normal` is the most direct indicator — each increment means one
-thread entered the slow path.
+thread entered the slow path. For analysis and recommendation evidence, melisa also computes an internal `AllocstallTotal` by summing every `allocstall_*` zone, including `dma32` and `device`, without changing the existing zone-specific JSON fields.
 
 ## How melisa Measures It
 

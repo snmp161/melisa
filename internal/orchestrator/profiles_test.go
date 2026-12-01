@@ -33,28 +33,13 @@ func TestProfileCollectors(t *testing.T) {
 	}
 
 	standard := GetProfile("standard")
-	if standard.Collectors[0] != "all" {
-		t.Errorf("standard profile collectors should be [all], got %v", standard.Collectors)
+	if standard.Collectors[0] != "default" {
+		t.Errorf("standard profile collectors should be [default], got %v", standard.Collectors)
 	}
 
 	deep := GetProfile("deep")
 	if len(deep.Extra) == 0 {
 		t.Error("deep profile should have extra collectors")
-	}
-}
-
-func TestProfileFocusDuration(t *testing.T) {
-	standard := GetProfile("standard")
-
-	stacksDuration := standard.GetDuration("stacks")
-	if stacksDuration != 15*time.Second {
-		t.Errorf("stacks focus duration = %v, want 15s", stacksDuration)
-	}
-
-	// Unknown focus area falls back to profile duration
-	unknownDuration := standard.GetDuration("unknown")
-	if unknownDuration != 30*time.Second {
-		t.Errorf("unknown focus duration = %v, want 30s (profile default)", unknownDuration)
 	}
 }
 

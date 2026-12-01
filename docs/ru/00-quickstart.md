@@ -100,8 +100,9 @@ melisa collect   Сбор метрик и генерация JSON-отчёта
   --profile       quick|standard|deep (по умолчанию: standard)
   --focus         cpu,memory,disk,network,stacks
   --pid           Фильтр по PID
-  --cgroup        Фильтр по cgroup, путь от корня cgroup (например, /system.slice/nginx.service)
-  --duration      Переопределить длительность (например, 15s, 1m)
+  --cgroup        Фильтр по cgroup, относительный или absolute v1/v2 путь (например, /system.slice/nginx.service или /sys/fs/cgroup/cpu/system.slice/nginx.service)
+  --duration      Положительная длительность (например, 15s, 1m); влияет на дедлайны, таймаут и metadata
+  --max-events    События на коллектор: 0 означает 1000, максимум 100000
   --ai-prompt     Включить AI-промпт в отчёт
   --output, -o    Файл вывода (- для stdout)
 
@@ -109,6 +110,9 @@ melisa diff      Сравнение двух отчётов
 melisa install   Установка BCC tools
 melisa mcp       MCP сервер (stdio JSON-RPC)
 melisa capabilities  Доступные инструменты и возможности ядра
+melisa capabilities --json  Готовность в машиночитаемом виде
+melisa capabilities --require-tier 2  Ошибка, если Tier 2 недоступен
+melisa collect --dry-run  Предварительный план без запуска коллекторов
 ```
 
 ---

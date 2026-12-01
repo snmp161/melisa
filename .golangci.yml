@@ -1,0 +1,201 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - depguard
+    - dupl
+    - errorlint
+    - forcetypeassert
+    - gochecknoglobals
+    - gocognit
+    - goconst
+    - gocritic
+    - gocyclo
+    - gosec
+    - misspell
+    - modernize
+    - nestif
+    - nilerr
+    - nilnil
+    - noctx
+    - revive
+  settings:
+    depguard:
+      rules:
+        no-standard-log:
+          files:
+            - "**/*.go"
+            - "!**/cmd/melisa/**"
+            - "!**/internal/logging/**"
+          deny:
+            - pkg: log
+              desc: use internal/logging
+        process-execution:
+          files:
+            - "**/*.go"
+            - "!**/internal/executor/**"
+            - "!**/internal/collector/**"
+            - "!**/internal/installer/**"
+            - "!**/internal/observer/*_test.go"
+          deny:
+            - pkg: os/exec
+              desc: process execution belongs to executor, collectors, and installer
+        foundation:
+          files:
+            - "**/internal/report/**"
+            - "**/internal/procfs/**"
+            - "**/internal/logging/**"
+            - "**/internal/observer/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/collector
+            - pkg: github.com/snmp161/melisa/internal/bcc
+            - pkg: github.com/snmp161/melisa/internal/executor
+            - pkg: github.com/snmp161/melisa/internal/ebpf
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        executor-layer:
+          files:
+            - "**/internal/executor/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/collector
+            - pkg: github.com/snmp161/melisa/internal/bcc
+            - pkg: github.com/snmp161/melisa/internal/ebpf
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        collector-layer:
+          files:
+            - "**/internal/collector/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/bcc
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        bcc-layer:
+          files:
+            - "**/internal/bcc/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        ebpf-layer:
+          files:
+            - "**/internal/ebpf/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/collector
+            - pkg: github.com/snmp161/melisa/internal/bcc
+            - pkg: github.com/snmp161/melisa/internal/executor
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        analysis-layer:
+          files:
+            - "**/internal/analysis/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/collector
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+        serialization-layer:
+          files:
+            - "**/internal/output/**"
+            - "**/internal/diff/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/collector
+            - pkg: github.com/snmp161/melisa/internal/bcc
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/installer
+        readiness-layer:
+          files:
+            - "**/internal/readiness/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/analysis
+            - pkg: github.com/snmp161/melisa/internal/orchestrator
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/internal/output
+            - pkg: github.com/snmp161/melisa/internal/installer
+            - pkg: github.com/snmp161/melisa/internal/diff
+            - pkg: github.com/snmp161/melisa/cmd/melisa
+        orchestrator-layer:
+          files:
+            - "**/internal/orchestrator/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/internal/mcp
+            - pkg: github.com/snmp161/melisa/cmd/melisa
+        mcp-layer:
+          files:
+            - "**/internal/mcp/**"
+          deny:
+            - pkg: github.com/snmp161/melisa/cmd/melisa
+    dupl:
+      threshold: 100
+    gocognit:
+      min-complexity: 30
+    goconst:
+      min-len: 4
+      min-occurrences: 4
+      ignore-tests: true
+    gocyclo:
+      min-complexity: 30
+    nestif:
+      min-complexity: 10
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: indent-error-flow
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: time-naming
+        - name: unreachable-code
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: var-declaration
+        - name: var-naming
+  exclusions:
+    generated: lax
+    rules:
+      - path: internal/(collector|executor|procfs|readiness)/.*\.go
+        text: "G(204|304):"
+        linters:
+          - gosec
+      - path: internal/executor/executor.go
+        source: exec\.Command\(
+        linters:
+          - noctx
+
+issues:
+  new-from-merge-base: origin/main
+  max-issues-per-linter: 0
+  max-same-issues: 0

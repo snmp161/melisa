@@ -2,7 +2,7 @@
 
 ## Overview
 
-After detecting anomalies, melisa goes further: it suggests specific commands to fix common issues. The recommendations engine (`internal/model/recommendations.go`) generates actionable tuning advice based on collected metrics.
+After detecting anomalies, melisa goes further: it suggests specific commands to fix common issues. The recommendations engine (`internal/analysis/recommendations.go`) generates actionable tuning advice based on collected metrics.
 
 ## Recommendation Structure
 

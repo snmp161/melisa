@@ -84,15 +84,7 @@ protect_from_oom() {
 # Global cleanup trap
 # =============================================================================
 
-global_cleanup() {
-    echo
-    echo "=== Global cleanup ==="
-    cleanup_workload
-    # Kill any remaining melisa processes
-    pkill -9 -f "melisa" 2>/dev/null || true
-    echo "  Cleanup complete"
-}
-trap global_cleanup EXIT
+trap 'echo; echo "=== Global cleanup ==="; cleanup_workload; pkill -9 -f "melisa" 2>/dev/null || true; echo "  Cleanup complete"' EXIT
 
 # =============================================================================
 # Test runner

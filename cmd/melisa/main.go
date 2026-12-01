@@ -9,26 +9,75 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime/pprof"
-	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/snmp161/melisa/internal/collector"
 	diffpkg "github.com/snmp161/melisa/internal/diff"
-	"github.com/snmp161/melisa/internal/ebpf"
 	"github.com/snmp161/melisa/internal/installer"
-	"github.com/snmp161/melisa/internal/model"
+
 	"github.com/snmp161/melisa/internal/orchestrator"
 	"github.com/snmp161/melisa/internal/output"
+	"github.com/snmp161/melisa/internal/readiness"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 var (
 	version = "0.4.1"
+	//nolint:gochecknoglobals // GoReleaser sets this build metadata with -X.
+	commit = "unknown"
+	//nolint:gochecknoglobals // GoReleaser sets this build metadata with -X.
+	date = "unknown"
 )
 
+type commandDependencies struct {
+	collect         func(context.Context, orchestrator.Options) (*report.Report, error)
+	writeJSON       func(*report.Report, string) error
+	writeText       func(*report.Report, string, bool) error
+	writeFlameGraph func(*report.Report, string) error
+	loadReport      func(string) (*report.Report, error)
+	install         func(bool) error
+	capabilities    func(bool, int) error
+	diff            func(string, string, string, bool) error
+	startMCP        func(context.Context) error
+}
+
+func defaultCommandDependencies() commandDependencies {
+	return commandDependencies{
+		collect:         orchestrator.Collect,
+		writeJSON:       output.WriteJSON,
+		writeText:       output.WriteTextFile,
+		writeFlameGraph: output.WriteFlameGraph,
+		loadReport:      diffpkg.LoadReport,
+		install: func(dryRun bool) error {
+			return (&installer.Installer{DryRun: dryRun}).Run()
+		},
+		capabilities: func(jsonOutput bool, requiredTier int) error {
+			capabilities := readiness.Detect(context.Background())
+			if jsonOutput {
+				data, err := json.MarshalIndent(capabilities, "", "  ")
+				if err != nil {
+					return err
+				}
+				fmt.Println(string(data))
+			} else {
+				fmt.Print(readiness.FormatText(capabilities))
+			}
+			if requiredTier > capabilities.AchievableTier {
+				return &exitError{code: 1, err: fmt.Errorf("tier %d unavailable (achievable %d)", requiredTier, capabilities.AchievableTier)}
+			}
+			return nil
+		},
+		diff: runDiff,
+	}
+}
+
 func main() {
+	if err := newRootCmd(defaultCommandDependencies()).Execute(); err != nil {
+		os.Exit(errorExitCode(err))
+	}
+}
+
+func newRootCmd(deps commandDependencies) *cobra.Command {
 	rootCmd := &cobra.Command{
 		Use:   "melisa",
 		Short: "Comprehensive Linux system performance analyzer",
@@ -67,219 +116,19 @@ Key diagnostics:
 
 37 anomaly detection rules, health score (0-100), actionable recommendations.
 MCP server for interactive diagnostics from Claude Desktop / Cursor.
-Schema v%s with structured sub-objects for network, memory, GPU data.`, model.SchemaVersion),
-		Version: version,
+Schema v%s with structured sub-objects for network, memory, GPU data.`, report.SchemaVersion),
+		Version: fmt.Sprintf("%s commit %s date %s", version, commit, date),
 	}
 
-	// --- collect command ---
-	var (
-		collectProfile   string
-		collectFocus     string
-		collectOutput    string
-		collectAIPrompt  bool
-		collectDuration  string
-		collectPID       int
-		collectCgroup    string
-		collectMaxEvents int
-		collectQuiet     bool
-		collectVerbose   bool
-		collectPprof     string
-	)
+	collectCmd := newCollectCmd(deps)
 
-	collectCmd := &cobra.Command{
-		Use:   "collect",
-		Short: "Collect system performance metrics",
-		Long: `Run all available collectors and produce a structured JSON report.
+	installCmd := newInstallCmd(deps)
+	capabilitiesCmd := newCapabilitiesCmd(deps)
 
-Collectors run in two phases to avoid observer effect:
-  Phase 1: Tier 1 (procfs/sysfs) — CPU, memory, disk, network, process, container
-  Phase 2: Tier 2/3 (BCC/eBPF) — histograms, events, stack traces
+	showCmd := newShowCmd(deps)
 
-Network collector includes deep diagnostics:
-  conntrack, softnet stats, IRQ distribution, NIC hardware details,
-  TCP extended counters (ListenOverflows, PruneCalled, etc.)
+	diffCmd := newDiffCmd(deps)
 
-Profiles: quick (10s), standard (30s), deep (60s)
-
-Examples:
-  melisa collect --profile quick -o report.json
-  melisa collect --profile standard --focus network -o net.json
-  melisa collect --profile deep --pid 12345 -o app.json`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// CPU profiling for performance analysis of melisa itself.
-			if collectPprof != "" {
-				f, err := os.Create(collectPprof)
-				if err != nil {
-					return fmt.Errorf("create pprof file: %w", err)
-				}
-				defer func() { _ = f.Close() }()
-				if err := pprof.StartCPUProfile(f); err != nil {
-					return fmt.Errorf("start cpu profile: %w", err)
-				}
-				defer pprof.StopCPUProfile()
-			}
-
-			cfg := collector.DefaultConfig()
-			cfg.Profile = collectProfile
-			cfg.Version = version
-			cfg.Quiet = collectQuiet
-			cfg.Verbose = collectVerbose
-
-			if collectFocus != "" {
-				cfg.Focus = strings.Split(collectFocus, ",")
-			}
-			if collectPID > 0 {
-				cfg.TargetPIDs = []int{collectPID}
-			}
-			if collectCgroup != "" {
-				cfg.TargetCgroups = []string{collectCgroup}
-			}
-			if collectMaxEvents > 0 {
-				cfg.MaxEventsPerCollector = collectMaxEvents
-			}
-
-			// Override duration from profile
-			profile := orchestrator.GetProfile(cfg.Profile)
-			cfg.Duration = profile.Duration
-
-			// Duration override via flag
-			if collectDuration != "" {
-				d, err := parseDuration(collectDuration)
-				if err != nil {
-					return fmt.Errorf("invalid duration: %w", err)
-				}
-				cfg.Duration = d
-			}
-
-			ctx := context.Background()
-
-			// Register all Tier 1 collectors
-			collectors := orchestrator.RegisterCollectors(cfg)
-			if len(collectors) == 0 {
-				return fmt.Errorf("no collectors available (this is a bug)")
-			}
-
-			orch := orchestrator.New(collectors, cfg)
-			report, err := orch.Run(ctx)
-			if err != nil {
-				return err
-			}
-
-			// Optionally add AI prompt
-			if collectAIPrompt {
-				report.AIContext = buildAIContext(report)
-			}
-
-			return output.WriteJSON(report, collectOutput)
-		},
-	}
-
-	collectCmd.Flags().StringVarP(&collectProfile, "profile", "p", "standard", "Collection profile: quick, standard, deep")
-	collectCmd.Flags().StringVarP(&collectFocus, "focus", "f", "", "Focus areas: stacks,network,disk (comma-separated)")
-	collectCmd.Flags().StringVarP(&collectOutput, "output", "o", "-", "Output file path (- for stdout)")
-	collectCmd.Flags().BoolVar(&collectAIPrompt, "ai-prompt", false, "Include AI analysis prompt in output")
-	collectCmd.Flags().StringVar(&collectDuration, "duration", "", "Override profile duration (e.g. 15s, 1m)")
-	collectCmd.Flags().IntVar(&collectPID, "pid", 0, "Filter to specific PID")
-	collectCmd.Flags().StringVar(&collectCgroup, "cgroup", "", "Filter to a cgroup path relative to the cgroup root, e.g. /system.slice/nginx.service")
-	collectCmd.Flags().IntVar(&collectMaxEvents, "max-events", 1000, "Max events per collector")
-	collectCmd.Flags().BoolVarP(&collectQuiet, "quiet", "q", false, "Suppress progress output")
-	collectCmd.Flags().BoolVarP(&collectVerbose, "verbose", "v", false, "Enable debug logging")
-	collectCmd.Flags().StringVar(&collectPprof, "pprof", "", "Write CPU profile to file (e.g. melisa_cpu.prof)")
-
-	// --- install command ---
-	var installDryRun bool
-
-	installCmd := &cobra.Command{
-		Use:   "install",
-		Short: "Install BPF tools and dependencies",
-		Long:  "Detect the Linux distribution and install bcc-tools, bpftrace, perf, FlameGraph.",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInstall(installDryRun)
-		},
-	}
-	installCmd.Flags().BoolVar(&installDryRun, "dry-run", false, "Show what would be installed")
-
-	// --- capabilities command ---
-	capabilitiesCmd := &cobra.Command{
-		Use:   "capabilities",
-		Short: "Show available tools and system capabilities",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCapabilities()
-		},
-	}
-
-	// --- diff command ---
-	var diffOutput string
-
-	diffCmd := &cobra.Command{
-		Use:   "diff <baseline.json> <current.json>",
-		Short: "Compare two melisa reports",
-		Long:  "Produce a diff report showing USE deltas, new/resolved anomalies, histogram changes.",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDiff(args[0], args[1], diffOutput)
-		},
-	}
-	diffCmd.Flags().StringVarP(&diffOutput, "output", "o", "-", "Output diff file path")
-
-	rootCmd.AddCommand(collectCmd, installCmd, capabilitiesCmd, diffCmd, mcpCmd)
-
-	if err := rootCmd.Execute(); err != nil {
-		os.Exit(1)
-	}
-}
-
-// parseDuration parses a human-friendly duration string.
-func parseDuration(s string) (time.Duration, error) {
-	return time.ParseDuration(s)
-}
-
-// buildAIContext constructs the AI analysis prompt.
-func buildAIContext(report *model.Report) *model.AIContext {
-	return output.GenerateAIPrompt(report)
-}
-
-// runInstall handles the `install` command.
-func runInstall(dryRun bool) error {
-	inst := &installer.Installer{DryRun: dryRun}
-	return inst.Run()
-}
-
-// runCapabilities handles the `capabilities` command.
-func runCapabilities() error {
-	caps := ebpf.DetectBPFCapabilities()
-	fmt.Print(ebpf.FormatCapabilities(caps))
-
-	btfInfo := ebpf.DetectBTF()
-	fmt.Printf("Kernel: %s\n", btfInfo.KernelVersion)
-	fmt.Printf("BTF: %v\n", btfInfo.Available)
-	fmt.Printf("CO-RE: %v\n", btfInfo.CORESupport)
-	return nil
-}
-
-// runDiff handles the `diff` command.
-func runDiff(baselinePath, currentPath, outputPath string) error {
-	baseline, err := diffpkg.LoadReport(baselinePath)
-	if err != nil {
-		return fmt.Errorf("load baseline: %w", err)
-	}
-	current, err := diffpkg.LoadReport(currentPath)
-	if err != nil {
-		return fmt.Errorf("load current: %w", err)
-	}
-
-	result := diffpkg.Compare(baseline, current)
-
-	if outputPath == "-" {
-		// Print human-readable diff
-		fmt.Print(diffpkg.FormatDiff(result))
-	} else {
-		// Write JSON diff
-		data, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(outputPath, data, 0644)
-	}
-	return nil
+	rootCmd.AddCommand(collectCmd, installCmd, capabilitiesCmd, showCmd, diffCmd, newMCPCmd(deps.startMCP))
+	return rootCmd
 }

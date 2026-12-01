@@ -1,57 +1,74 @@
 package output
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 func TestGenerateFlameGraphSVG(t *testing.T) {
-	stacks := []model.StackTrace{
-		{Stack: "main;do_work;compute", Count: 100, Type: "on-cpu"},
+	stacks := []report.StackTrace{
+		{Stack: "main;do_work;<compute>", Count: 100, Type: "on-cpu"},
 		{Stack: "main;do_work;io_wait", Count: 50, Type: "on-cpu"},
 		{Stack: "idle;cpu_idle", Count: 200, Type: "on-cpu"},
 	}
-
-	svg := GenerateFlameGraphSVG(stacks, "CPU Profile")
-
-	if svg == "" {
-		t.Fatal("empty SVG")
+	original := stacks[0].Stack
+	svg := GenerateFlameGraphSVG(stacks, "CPU <Profile>")
+	for _, expected := range []string{"<svg", "CPU &lt;Profile&gt;", "350 samples", "<rect", "&lt;compute&gt;"} {
+		if !strings.Contains(svg, expected) {
+			t.Errorf("SVG does not contain %q", expected)
+		}
 	}
-	if !strings.Contains(svg, "<svg") {
-		t.Error("missing SVG tag")
+	if strings.Contains(svg, "CPU <Profile>") {
+		t.Error("title was not escaped")
 	}
-	if !strings.Contains(svg, "CPU Profile") {
-		t.Error("missing title")
-	}
-	if !strings.Contains(svg, "350 samples") {
-		t.Error("missing sample count")
-	}
-	if !strings.Contains(svg, "<rect") {
-		t.Error("missing rectangles")
+	if stacks[0].Stack != original {
+		t.Error("generation changed the input order")
 	}
 }
 
-func TestGenerateFlameGraphSVGEmpty(t *testing.T) {
-	svg := GenerateFlameGraphSVG(nil, "Empty")
-	if svg != "" {
-		t.Error("expected empty string for nil stacks")
+func TestGenerateFlameGraphSVGRejectsEmptyStacks(t *testing.T) {
+	for _, stacks := range [][]report.StackTrace{
+		nil,
+		{{Stack: "main", Count: 0}},
+		{{Stack: "main", Count: -1}},
+		{{Stack: " ", Count: 1}},
+	} {
+		if svg := GenerateFlameGraphSVG(stacks, "Empty"); svg != "" {
+			t.Errorf("expected empty SVG for %+v", stacks)
+		}
 	}
 }
 
-func TestGenerateFlameGraphFromFolded(t *testing.T) {
-	stacks := []model.StackTrace{
-		{Stack: "main;work;compute", Count: 100},
-		{Stack: "main;work;io", Count: 50},
+func TestWriteFlameGraph(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stacks.svg")
+	reportData := &report.Report{Categories: map[string][]report.Result{
+		"stacktrace": {{Stacks: []report.StackTrace{{Stack: "main;работа", Count: 2}}}},
+	}}
+	if err := WriteFlameGraph(reportData, path); err != nil {
+		t.Fatalf("WriteFlameGraph: %v", err)
 	}
-
-	folded := GenerateFlameGraphFromFolded(stacks)
-
-	if !strings.Contains(folded, "main;work;compute 100") {
-		t.Error("missing first stack")
+	// #nosec G304 -- the path is created by this test in t.TempDir.
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(folded, "main;work;io 50") {
-		t.Error("missing second stack")
+	if !strings.Contains(string(data), "работа") {
+		t.Fatalf("SVG lost Unicode frame: %s", data)
+	}
+	if err := WriteFlameGraph(&report.Report{}, path); err == nil {
+		t.Fatal("empty report did not return an error")
+	}
+}
+
+func TestTruncateFlameGraphLabel(t *testing.T) {
+	if got := truncateFlameGraphLabel("работа", 4); got != "ра.." {
+		t.Fatalf("label = %q, want Unicode-safe truncation", got)
+	}
+	if got := truncateFlameGraphLabel("main", 3); got != "" {
+		t.Fatalf("short label = %q, want empty", got)
 	}
 }

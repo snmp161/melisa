@@ -18,7 +18,7 @@ Port the BCC tool `<TOOL_NAME>` from Tier 2 (BCC Python) to Tier 3 (native eBPF 
 - Read `internal/collector/ebpf_tcpretrans.go` as the reference implementation (already working Tier 3 collector).
 - Read `internal/ebpf/loader.go` for ProgramSpec and loading mechanism.
 - Read `internal/ebpf/c/tcpretrans.bpf.c` for the BPF C code pattern.
-- Read `internal/executor/registry.go` to find the current BCC ToolSpec for `<TOOL_NAME>` (parser, args, category).
+- Read `internal/bcc/registry.go` to find the current BCC ToolSpec for `<TOOL_NAME>` (parser, args, category).
 - Read `internal/collector/bcc_adapter.go` to understand the BCC fallback pattern.
 
 ## Reference Material

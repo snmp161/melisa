@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/procfs"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 const (
@@ -25,7 +26,7 @@ func newTestMemoryCollector() *MemoryCollector {
 
 func TestParseMeminfo(t *testing.T) {
 	mc := newTestMemoryCollector()
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	if err := mc.parseMeminfo(data); err != nil {
 		t.Fatalf("parseMeminfo: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestParseMeminfoMalformedAndOutOfRange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	if err := NewMemoryCollector(root, testSysRoot).parseMeminfo(data); err != nil {
 		t.Fatalf("parseMeminfo: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestParseMeminfoMalformedAndOutOfRange(t *testing.T) {
 
 func TestParseMeminfoMissingFile(t *testing.T) {
 	mc := NewMemoryCollector("/nonexistent/proc", testSysRoot)
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	if err := mc.parseMeminfo(data); err == nil {
 		t.Fatal("parseMeminfo: want error for missing file, got nil")
 	}
@@ -141,7 +142,7 @@ func TestParseMeminfoInvalidSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := NewMemoryCollector(root, testSysRoot).parseMeminfo(&model.MemoryData{}); err == nil {
+			if err := NewMemoryCollector(root, testSysRoot).parseMeminfo(&report.MemoryData{}); err == nil {
 				t.Error("parseMeminfo: want error, got nil")
 			}
 		})
@@ -158,7 +159,7 @@ func TestMemoryCollectMissingMeminfo(t *testing.T) {
 
 func TestParseVmstat(t *testing.T) {
 	mc := newTestMemoryCollector()
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	mc.parseVmstatFull(data)
 
 	if data.MinorFaults != 1000000 {
@@ -171,7 +172,7 @@ func TestParseVmstat(t *testing.T) {
 
 func TestParseVmstatMissingFile(t *testing.T) {
 	mc := NewMemoryCollector("/nonexistent/proc", testSysRoot)
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	mc.parseVmstatFull(data)
 
 	if data.MinorFaults != 0 {
@@ -184,7 +185,7 @@ func TestParseVmstatMissingFile(t *testing.T) {
 
 func TestParsePSI(t *testing.T) {
 	mc := newTestMemoryCollector()
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	mc.parsePSI(data)
 
 	const epsilon = 0.001
@@ -211,7 +212,7 @@ func TestParsePSI(t *testing.T) {
 
 func TestParsePSIMissingFile(t *testing.T) {
 	mc := NewMemoryCollector("/nonexistent/proc", testSysRoot)
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	mc.parsePSI(data)
 
 	// All PSI fields should be zero when pressure file is missing (kernel < 4.20).
@@ -265,15 +266,15 @@ func TestReadTHPEnabledNoBrackets(t *testing.T) {
 
 func TestSysctlValues(t *testing.T) {
 	mc := newTestMemoryCollector()
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 
 	// Collect calls the sysctl reading; exercise them directly the same way Collect does.
-	data.Swappiness = readSysctlInt(mc.procRoot, "sys/vm/swappiness")
-	data.OvercommitMemory = readSysctlInt(mc.procRoot, "sys/vm/overcommit_memory")
-	data.OvercommitRatio = readSysctlInt(mc.procRoot, "sys/vm/overcommit_ratio")
-	data.DirtyRatio = readSysctlInt(mc.procRoot, "sys/vm/dirty_ratio")
-	data.DirtyBackgroundRatio = readSysctlInt(mc.procRoot, "sys/vm/dirty_background_ratio")
-	data.MinFreeKbytes = readSysctlInt(mc.procRoot, "sys/vm/min_free_kbytes")
+	data.Swappiness, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/swappiness")
+	data.OvercommitMemory, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/overcommit_memory")
+	data.OvercommitRatio, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/overcommit_ratio")
+	data.DirtyRatio, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/dirty_ratio")
+	data.DirtyBackgroundRatio, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/dirty_background_ratio")
+	data.MinFreeKbytes, _ = procfs.ReadSysctlInt(mc.procRoot, "sys/vm/min_free_kbytes")
 
 	tests := []struct {
 		name string
@@ -298,7 +299,10 @@ func TestSysctlValues(t *testing.T) {
 }
 
 func TestSysctlMissingFile(t *testing.T) {
-	got := readSysctlInt("/nonexistent/proc", "sys/vm/swappiness")
+	got, err := procfs.ReadSysctlInt("/nonexistent/proc", "sys/vm/swappiness")
+	if err == nil {
+		t.Fatal("missing sysctl did not return an error")
+	}
 	if got != 0 {
 		t.Errorf("readSysctlInt for missing file = %d, want 0", got)
 	}
@@ -335,7 +339,7 @@ func TestCollectIntegration(t *testing.T) {
 	}
 
 	// Verify Data is MemoryData with expected values.
-	data, ok := result.Data.(*model.MemoryData)
+	data, ok := result.Data.(*report.MemoryData)
 	if !ok {
 		t.Fatalf("Data type = %T, want *model.MemoryData", result.Data)
 	}
@@ -403,7 +407,7 @@ func TestMemoryCollectorMetadata(t *testing.T) {
 
 func TestParseVmstatReclaim(t *testing.T) {
 	c := NewMemoryCollector("../../testdata/proc", "../../testdata/sys")
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	c.parseVmstatFull(data)
 
 	if data.Reclaim == nil {
@@ -455,7 +459,7 @@ func TestParseVmstatRaw(t *testing.T) {
 
 func TestComputeReclaimRates(t *testing.T) {
 	c := NewMemoryCollector("../../testdata/proc", "../../testdata/sys")
-	data := &model.MemoryData{Reclaim: &model.ReclaimStats{}}
+	data := &report.MemoryData{Reclaim: &report.ReclaimStats{}}
 	v1 := map[string]int64{"pgscan_direct": 100, "compact_stall": 10, "thp_split_page": 5}
 	v2 := map[string]int64{"pgscan_direct": 200, "compact_stall": 30, "thp_split_page": 15}
 	c.computeReclaimRates(data, v1, v2, 1.0)
@@ -475,7 +479,7 @@ func TestComputeReclaimRatesNilSafe(t *testing.T) {
 	c := NewMemoryCollector("../../testdata/proc", "../../testdata/sys")
 	// Should not panic with nil inputs
 	c.computeReclaimRates(nil, nil, nil, 0)
-	data := &model.MemoryData{}
+	data := &report.MemoryData{}
 	c.computeReclaimRates(data, nil, nil, 1.0)
 }
 
@@ -499,7 +503,7 @@ func TestGPUCollectorNoGPU(t *testing.T) {
 	if result == nil {
 		t.Fatal("expected a result when no GPU/NIC is detected, got nil")
 	}
-	topo, ok := result.Data.(*model.PCIeTopology)
+	topo, ok := result.Data.(*report.PCIeTopology)
 	if !ok {
 		t.Fatalf("data is not *PCIeTopology: %T", result.Data)
 	}
@@ -561,7 +565,7 @@ func TestGPUCollectorWithNvidiaGPU(t *testing.T) {
 		t.Fatal("expected non-nil result with GPU detected")
 	}
 
-	topo, ok := result.Data.(*model.PCIeTopology)
+	topo, ok := result.Data.(*report.PCIeTopology)
 	if !ok {
 		t.Fatalf("data is not *PCIeTopology: %T", result.Data)
 	}
