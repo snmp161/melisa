@@ -96,6 +96,7 @@ Verify that the output is valid JSON and inspect per-collector errors. Missing B
 ## Git and Releases
 
 - The default branch is `main`.
+- `main` is protected. Perform every task in a separate branch and merge all changes into `main` through a pull request after required checks pass. Never push directly to `main`, bypass branch protection, or use administrative overrides to merge.
 - Use Conventional Commits when a commit is requested: `type(scope): description`, with types such as `feat`, `fix`, `refactor`, `test`, `docs`, `ci`, `build`, and `chore`.
 - Commit or push only when the user asks. Never rewrite published history or use `git push --force`.
 - Do not commit binaries, `dist/`, diagnostic reports, credentials, or local tool configuration.
