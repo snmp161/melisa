@@ -101,6 +101,7 @@ Verify that the output is valid JSON and inspect per-collector errors. Missing B
 - Commit or push only when the user asks. Never rewrite published history or use `git push --force`.
 - Do not commit binaries, `dist/`, diagnostic reports, credentials, or local tool configuration.
 - Releases are created from `v*` tags, not ordinary pushes to `main`. Keep `.goreleaser.yaml`, release workflows, `LICENSE`, and `NOTICE` consistent when changing release contents.
+- Keep GitHub Release titles identical to their tags (`vX.Y.Z`). When editing release notes with `gh release edit`, do not override the title with a project-name prefix or another format.
 - Keep this file, the Makefile, README, and CI workflows synchronized when commands, architecture, or development requirements change.
 
 ### Semantic versioning and release recommendations

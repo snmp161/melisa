@@ -41,6 +41,9 @@ nfpms:
 checksum:
   name_template: "checksums.txt"
 
+release:
+  name_template: "{{ .Tag }}"
+
 snapshot:
   version_template: "{{ .Tag }}-next"
 
