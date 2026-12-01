@@ -85,6 +85,9 @@ The diff shows what improved, what regressed, and health score delta.
 | Install BCC tools (first time) | `sudo melisa install` |
 | Use with Claude/Cursor (MCP) | `melisa mcp` → [MCP setup guide](13-ai-integration.md) |
 | Check system capabilities | `melisa capabilities` |
+| Check readiness as JSON | `melisa capabilities --json` |
+| Require a specific tier | `melisa capabilities --require-tier 2` |
+| Preview collection without running it | `melisa collect --dry-run` |
 
 ## Collection Profiles
 
@@ -101,8 +104,9 @@ melisa collect   Collect metrics and produce JSON report
   --profile       quick|standard|deep (default: standard)
   --focus         cpu,memory,disk,network,stacks (comma-separated)
   --pid           Filter to specific PID
-  --cgroup        Filter to cgroup path relative to the cgroup root (e.g., /system.slice/nginx.service)
-  --duration      Override profile duration (e.g., 15s, 1m)
+  --cgroup        Filter to a relative or absolute v1/v2 cgroup path (e.g., /system.slice/nginx.service or /sys/fs/cgroup/cpu/system.slice/nginx.service)
+  --duration      Positive duration override (e.g., 15s, 1m); used for deadlines, timeout, and metadata
+  --max-events    Events per collector: 0 means 1000, maximum 100000
   --ai-prompt     Include AI analysis prompt in output
   --output, -o    Output file (- for stdout)
   --quiet, -q     Suppress progress output

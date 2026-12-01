@@ -56,9 +56,6 @@ echo ""
 # --- Results tracking ---
 declare -A RES_INSTALL RES_COLLECT RES_REPORT
 
-pass() { echo "PASS"; }
-FAIL() { echo "FAIL"; }
-
 # --- Run each distro ---
 for distro in "${DISTROS[@]}"; do
     echo "━━━ $distro ━━━"
@@ -85,8 +82,7 @@ for distro in "${DISTROS[@]}"; do
         -v "$VERIFY_SCRIPT":/tmp/verify_report.py:ro \
         "$distro" sleep 300 >/dev/null
 
-    cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
-    trap cleanup EXIT
+    trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true' EXIT
 
     # --- Install ---
     echo -n "  install: "

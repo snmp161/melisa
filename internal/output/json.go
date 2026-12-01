@@ -3,15 +3,14 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"io"
 	"os"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // WriteJSON serializes the report as indented JSON.
 // If path is "-" or empty, writes to stdout.
-func WriteJSON(report *model.Report, path string) (err error) {
+func WriteJSON(reportData *report.Report, path string) (err error) {
 	var w io.Writer = os.Stdout
 	if path != "" && path != "-" {
 		f, err := os.Create(path)
@@ -29,7 +28,7 @@ func WriteJSON(report *model.Report, path string) (err error) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(report); err != nil {
+	if err := enc.Encode(reportData); err != nil {
 		return fmt.Errorf("encode JSON: %w", err)
 	}
 	return nil

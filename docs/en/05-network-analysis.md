@@ -150,6 +150,9 @@ Reads `/proc/net/softnet_stat` — hex columns per CPU line:
 | 0 | processed | Total packets processed by this CPU |
 | 1 | dropped | Packets dropped (softirq couldn't keep up) |
 | 2 | time_squeeze | Times softirq budget ran out |
+| 12 (15-column format) | CPU | Hex CPU identifier used instead of line order |
+
+The 15-column format assigns data by the CPU column, so offline CPUs cannot shift attribution. The older 13-column format falls back to line order only when `possible` and `online` CPU masks match; otherwise the source is reported unavailable instead of assigning counters to the wrong CPUs.
 
 **Any non-zero `dropped` = kernel is losing packets.** Causes:
 - Single CPU handling all NIC interrupts (no RPS/RSS)
@@ -182,6 +185,8 @@ Reads `/proc/net/netstat` `TcpExt:` section for production-critical counters:
 | `TCPOFOQueue` | Out-of-order packets queued | Network reordering or congestion |
 
 ### enrichNICDetails() — Hardware-Level Info
+
+Discard counters are interpreted using the driver name from `ethtool -i`. Unknown drivers or a driver without matching counters are recorded as unavailable instead of leaving the discard rule silently without evidence.
 
 Uses sysfs and `ethtool` to gather NIC hardware details per interface:
 

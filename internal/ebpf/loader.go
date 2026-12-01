@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log"
+	"os"
 	"path/filepath"
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	generated "github.com/snmp161/melisa/internal/ebpf/bpf"
+	"github.com/snmp161/melisa/internal/logging"
 )
 
 // ProgramSpec describes a native eBPF program to load.
@@ -23,9 +25,12 @@ type ProgramSpec struct {
 
 // LoadedProgram represents a running BPF program.
 type LoadedProgram struct {
-	Spec       *ProgramSpec
-	Collection *ebpf.Collection
-	Link       link.Link
+	Spec         *ProgramSpec
+	Collection   *ebpf.Collection
+	Program      *ebpf.Program
+	EventsMap    *ebpf.Map
+	Link         link.Link
+	closeObjects func() error
 }
 
 // Close cleans up resources.
@@ -33,6 +38,11 @@ func (p *LoadedProgram) Close() error {
 	var err error
 	if p.Link != nil {
 		err = p.Link.Close()
+	}
+	if p.closeObjects != nil {
+		if closeErr := p.closeObjects(); err == nil {
+			err = closeErr
+		}
 	}
 	if p.Collection != nil {
 		p.Collection.Close()
@@ -44,13 +54,18 @@ func (p *LoadedProgram) Close() error {
 type Loader struct {
 	btfInfo *BTFInfo
 	verbose bool
+	logger  *logging.Logger
 }
 
-// NewLoader creates a new eBPF program loader.
-func NewLoader(verbose bool) *Loader {
+// NewLoaderWithLogger creates a loader with a shared diagnostic logger.
+func NewLoaderWithLogger(verbose bool, logger *logging.Logger) *Loader {
+	if logger == nil {
+		logger = logging.New(os.Stderr, false, verbose)
+	}
 	return &Loader{
 		btfInfo: DetectBTF(),
 		verbose: verbose,
+		logger:  logger,
 	}
 }
 
@@ -78,6 +93,26 @@ func (l *Loader) TryLoad(ctx context.Context, spec *ProgramSpec) (*LoadedProgram
 		}
 	}
 
+	if spec.Name == "tcpretrans" {
+		var objects generated.TcpretransObjects
+		if err := generated.LoadTcpretransObjects(&objects, nil); err != nil {
+			return nil, &LoadError{Program: spec.Name, Err: fmt.Errorf("load generated objects: %w", err)}
+		}
+		if objects.TcpRetransmitSkb == nil {
+			_ = objects.Close()
+			return nil, &LoadError{Program: spec.Name, Err: fmt.Errorf("generated program is missing")}
+		}
+		kp, err := link.Kprobe(spec.AttachTo, objects.TcpRetransmitSkb, nil)
+		if err != nil {
+			_ = objects.Close()
+			return nil, &LoadError{Program: spec.Name, Err: fmt.Errorf("attach kprobe %s: %w", spec.AttachTo, err)}
+		}
+		return &LoadedProgram{
+			Spec: spec, Program: objects.TcpRetransmitSkb, EventsMap: objects.Events,
+			Link: kp, closeObjects: objects.Close,
+		}, nil
+	}
+
 	// 1. Load the compiled BPF object.
 	// Prefer the object embedded at build time (via //go:embed in embed.go):
 	// this makes release binaries self-contained and independent of the
@@ -96,7 +131,6 @@ func (l *Loader) TryLoad(ctx context.Context, spec *ProgramSpec) (*LoadedProgram
 	}
 
 	// 2. Instantiate the collection (load into kernel)
-	// We do this simply; genericCO-RE might need more options
 	coll, err := ebpf.NewCollection(collSpec)
 	if err != nil {
 		return nil, &LoadError{Program: spec.Name, Err: fmt.Errorf("load collection: %w", err)}
@@ -125,7 +159,7 @@ func (l *Loader) TryLoad(ctx context.Context, spec *ProgramSpec) (*LoadedProgram
 	}
 
 	if l.verbose {
-		log.Printf("[ebpf] loaded %s (kprobe: %s)", spec.Name, spec.AttachTo)
+		l.logger.Debugf("[ebpf] loaded %s (kprobe: %s)", spec.Name, spec.AttachTo)
 	}
 
 	return &LoadedProgram{
@@ -135,14 +169,16 @@ func (l *Loader) TryLoad(ctx context.Context, spec *ProgramSpec) (*LoadedProgram
 	}, nil
 }
 
-// NativePrograms defines the known programs.
-var NativePrograms = []ProgramSpec{
-	{
-		Name:       "tcpretrans",
-		Category:   "network",
-		ObjectFile: "internal/ebpf/bpf/tcpretrans.o",
-		MapNames:   []string{"events"},
-		AttachTo:   "tcp_retransmit_skb",
-		Section:    "tcp_retransmit_skb", // Usually function name for kprobes in libbpf
-	},
+// NativePrograms returns independent specifications for the known programs.
+func NativePrograms() []ProgramSpec {
+	return []ProgramSpec{
+		{
+			Name:       "tcpretrans",
+			Category:   "network",
+			ObjectFile: generated.ObjectFile(),
+			MapNames:   []string{"events"},
+			AttachTo:   "tcp_retransmit_skb",
+			Section:    "tcp_retransmit_skb",
+		},
+	}
 }

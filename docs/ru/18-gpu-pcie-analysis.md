@@ -30,7 +30,7 @@
 
 ## Структуры данных
 
-Три типа в `internal/model/types.go`:
+Три типа в `internal/report/types.go`:
 
 ```go
 type GPUDevice struct {
@@ -117,7 +117,7 @@ if gpu.NUMANode != nicNode && gpu.NUMANode >= 0 && nicNode >= 0 {
 
 ## Обнаружение аномалий
 
-Правило `gpu_nic_cross_numa` в `internal/model/anomaly.go`:
+Правило `gpu_nic_cross_numa` в `internal/analysis/thresholds.go`:
 
 ```go
 {
@@ -341,8 +341,8 @@ $ NCCL_DEBUG=INFO ./my_app 2>&1 | grep -i "gpu direct"  # активен?
 | Что | Где |
 |-----|-----|
 | Исходный код коллектора | `internal/collector/gpu.go` |
-| Типы модели | `internal/model/types.go` (GPUDevice, PCIeTopology, CrossNUMAPair) |
-| Правило аномалии | `internal/model/anomaly.go` (`gpu_nic_cross_numa`) |
+| Типы модели | `internal/report/types.go` (GPUDevice, PCIeTopology, CrossNUMAPair) |
+| Правило аномалии | `internal/analysis/thresholds.go` (`gpu_nic_cross_numa`) |
 | NUMA GPU в sysfs | `/sys/bus/pci/devices/<bus_id>/numa_node` |
 | NUMA NIC в sysfs | `/sys/class/net/<iface>/device/numa_node` |
 | Топология nvidia-smi | `nvidia-smi topo -m` |

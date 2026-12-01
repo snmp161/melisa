@@ -12,35 +12,32 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/procfs"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 // SystemCollector gathers general system information (Tier 1).
 type SystemCollector struct {
-	procRoot string
-	sysRoot  string
-	cmdRun   CommandRunner
+	procRoot      string
+	sysRoot       string
+	osReleasePath string
+	cmdRun        CommandRunner
 }
 
 func NewSystemCollector(procRoot, sysRoot string) *SystemCollector {
-	return &SystemCollector{procRoot: procRoot, sysRoot: sysRoot, cmdRun: &ExecCommandRunner{}}
+	return &SystemCollector{procRoot: procRoot, sysRoot: sysRoot, osReleasePath: "/etc/os-release", cmdRun: &ExecCommandRunner{}}
 }
 
-// NewSystemCollectorWithRunner creates a SystemCollector with a custom CommandRunner for testing.
-func NewSystemCollectorWithRunner(procRoot, sysRoot string, runner CommandRunner) *SystemCollector {
-	return &SystemCollector{procRoot: procRoot, sysRoot: sysRoot, cmdRun: runner}
-}
-
-func (c *SystemCollector) Name() string     { return "system_info" }
-func (c *SystemCollector) Category() string { return "system" }
+func (*SystemCollector) Name() string              { return string(report.CollectorSystemInfo) }
+func (*SystemCollector) Category() report.Category { return report.CategorySystem }
 func (c *SystemCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *SystemCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *SystemCollector) Collect(ctx context.Context, _ CollectConfig) (*report.Result, error) {
 	start := time.Now()
 
-	sysInfo := &model.SystemInfo{}
+	sysInfo := &report.SystemInfo{}
 
 	// OS identification
 	sysInfo.OS = c.readOSRelease()
@@ -51,7 +48,7 @@ func (c *SystemCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	if raw := c.readFile(filepath.Join(c.procRoot, "uptime")); raw != "" {
 		parts := strings.Fields(raw)
 		if len(parts) >= 1 {
-			if uptime, err := strconv.ParseFloat(parts[0], 64); err == nil {
+			if uptime, ok := finiteFloat(parts[0]); ok {
 				sysInfo.UptimeSeconds = int64(uptime)
 			}
 		}
@@ -66,7 +63,7 @@ func (c *SystemCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 	// dmesg errors
 	sysInfo.DmesgErrors = c.collectDmesg(ctx)
 
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
@@ -78,35 +75,31 @@ func (c *SystemCollector) Collect(ctx context.Context, cfg CollectConfig) (*mode
 
 // readOSRelease parses /etc/os-release for PRETTY_NAME.
 func (c *SystemCollector) readOSRelease() string {
-	data, err := os.ReadFile("/etc/os-release")
+	data, err := os.ReadFile(c.osReleasePath)
 	if err != nil {
 		return runtime.GOOS
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "PRETTY_NAME=") {
-			return strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"")
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if after, ok := strings.CutPrefix(line, "PRETTY_NAME="); ok {
+			return strings.Trim(after, "\"")
 		}
 	}
 	return runtime.GOOS
 }
 
-// readFile reads a procfs/sysfs file and returns its trimmed content.
 func (c *SystemCollector) readFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
+	value, _ := procfs.ReadFile(path)
+	return value
 }
 
 // collectFilesystems runs `df` to get filesystem info.
-func (c *SystemCollector) collectFilesystems(ctx context.Context) []model.FilesystemInfo {
+func (c *SystemCollector) collectFilesystems(ctx context.Context) []report.FilesystemInfo {
 	out, err := c.cmdRun.Run(ctx, "df", "-P", "-T")
 	if err != nil {
 		return nil
 	}
 
-	var fss []model.FilesystemInfo
+	var fss []report.FilesystemInfo
 	scanner := bufio.NewScanner(strings.NewReader(string(out)))
 	scanner.Scan() // skip header
 
@@ -116,15 +109,15 @@ func (c *SystemCollector) collectFilesystems(ctx context.Context) []model.Filesy
 			continue
 		}
 		// fields: Filesystem Type 1024-blocks Used Available Capacity Mounted
-		sizeKB, _ := strconv.ParseFloat(fields[2], 64)
-		usedKB, _ := strconv.ParseFloat(fields[3], 64)
+		sizeKB, _ := finiteFloat(fields[2])
+		usedKB, _ := finiteFloat(fields[3])
 
 		var usedPct float64
 		if sizeKB > 0 {
 			usedPct = (usedKB / sizeKB) * 100
 		}
 
-		fss = append(fss, model.FilesystemInfo{
+		fss = append(fss, report.FilesystemInfo{
 			Mount:   fields[6],
 			Device:  fields[0],
 			Type:    fields[1],
@@ -136,13 +129,13 @@ func (c *SystemCollector) collectFilesystems(ctx context.Context) []model.Filesy
 }
 
 // collectBlockDevices reads from sysfs.
-func (c *SystemCollector) collectBlockDevices() []model.BlockDevice {
+func (c *SystemCollector) collectBlockDevices() []report.BlockDevice {
 	entries, err := os.ReadDir(filepath.Join(c.sysRoot, "block"))
 	if err != nil {
 		return nil
 	}
 
-	var devs []model.BlockDevice
+	var devs []report.BlockDevice
 	for _, entry := range entries {
 		name := entry.Name()
 		basePath := filepath.Join(c.sysRoot, "block", name)
@@ -162,7 +155,7 @@ func (c *SystemCollector) collectBlockDevices() []model.BlockDevice {
 		// Model
 		modelStr := c.readFile(filepath.Join(basePath, "device", "model"))
 
-		devs = append(devs, model.BlockDevice{
+		devs = append(devs, report.BlockDevice{
 			Name:   name,
 			Type:   devType,
 			SizeGB: sizeGB,
@@ -173,14 +166,14 @@ func (c *SystemCollector) collectBlockDevices() []model.BlockDevice {
 }
 
 // collectDmesg gathers error/warning kernel messages.
-func (c *SystemCollector) collectDmesg(ctx context.Context) []model.LogEntry {
+func (c *SystemCollector) collectDmesg(ctx context.Context) []report.LogEntry {
 	out, err := c.cmdRun.Run(ctx, "dmesg", "--level=err,warn", "-T", "--nopager")
 	if err != nil {
 		// dmesg may need root; not fatal
 		return nil
 	}
 
-	var entries []model.LogEntry
+	var entries []report.LogEntry
 	lines := strings.Split(string(out), "\n")
 	// Take last 50 entries max
 	start := 0
@@ -203,39 +196,10 @@ func (c *SystemCollector) collectDmesg(ctx context.Context) []model.LogEntry {
 			strings.Contains(lower, "oops") || strings.Contains(lower, "segfault") {
 			level = "err"
 		}
-		entries = append(entries, model.LogEntry{
+		entries = append(entries, report.LogEntry{
 			Message: line,
 			Level:   level,
 		})
 	}
 	return entries
-}
-
-// readSysctlInt reads a sysctl value as int.
-func readSysctlInt(procRoot, path string) int {
-	data, err := os.ReadFile(filepath.Join(procRoot, path))
-	if err != nil {
-		return 0
-	}
-	v, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	return v
-}
-
-// readSysctlInt64 reads a sysctl value as int64.
-func readSysctlInt64(procRoot, path string) int64 {
-	data, err := os.ReadFile(filepath.Join(procRoot, path))
-	if err != nil {
-		return 0
-	}
-	v, _ := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	return v
-}
-
-// readSysctlString reads a sysctl value as string.
-func readSysctlString(procRoot, path string) string {
-	data, err := os.ReadFile(filepath.Join(procRoot, path))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
 }

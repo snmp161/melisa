@@ -7,7 +7,7 @@ Contributions are welcome. Please open an issue before starting significant chan
 - Go 1.27.0 is the minimum language version declared in `go.mod`.
 - Use Go 1.27.4 for the complete check suite. This matches CI and includes current standard-library security fixes.
 - Ordinary unit tests and builds do not require root, BCC, eBPF support, Docker, or access to the host procfs/sysfs.
-- Native eBPF generation requires Linux kernel BTF, clang/llvm, bpftool, and libbpf headers. A clean checkout must still build without generated BPF objects.
+- Native eBPF generation uses `make generate` with a non-privileged Docker toolchain; host clang, kernel BTF, and bpftool are not required. Generated amd64/arm64 Go bindings and objects are committed, so a clean checkout and `go install` retain native eBPF. After changing BPF inputs, run the generator twice and require an empty diff in `internal/ebpf/bpf`.
 
 Create a topic branch from `main` and keep each change scoped to one task.
 
@@ -27,7 +27,11 @@ GOTOOLCHAIN=go1.27.4 make check
 make build
 ```
 
-`make check` covers formatting, module tidiness, race-enabled tests, vet, golangci-lint, and govulncheck. Do not replace it with focused tests in the final verification.
+`make check` covers formatting, module tidiness, race-enabled tests, vet, golangci-lint, govulncheck, shellcheck, Python syntax, actionlint, and zizmor. Do not replace it with focused tests in the final verification.
+
+`make coverage` prints the coverage summary, `make crap` prints the 30 highest CRAP scores, and `make deadcode` analyzes reachability from `cmd/melisa`. CI publishes all three. CRAP is informational for the existing baseline, but a changed function must not score above 30; new unreachable code is not allowed. `make deadcode` remains informational in CI only until the current baseline is cleaned.
+
+`make mutation` runs pinned gremlins v0.7.0 over `internal/analysis`, the BCC parsers, and `internal/diff` without changing `go.mod`. JSON reports and a Markdown summary are written under `.cache/mutation/`. A full run fails if anomaly rules or health-score code has lived, uncovered, or timed-out mutants; survivors in the remaining logic are reported for follow-up tests. `MUTATION_DIFF=origin/main MUTATION_REQUIRE_CORE=0 make mutation` restricts a run to changed files. The nightly workflow runs the full gate and publishes the summary; the pull-request workflow is advisory and uses the diff mode.
 
 Remove binaries, `dist/`, reports, and other artifacts created by local checks before committing.
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-melisa produces three output types: structured JSON, SVG flame graphs, and AI prompts. The output package (`internal/output/`) handles formatting and writing.
+melisa produces structured JSON, bounded text summaries, SVG flame graphs, and AI prompts. The output package (`internal/output/`) handles formatting and writing.
 
 ## Source Files: output/ (5 files)
 
@@ -12,6 +12,18 @@ melisa produces three output types: structured JSON, SVG flame graphs, and AI pr
 | `flamegraph.go` | ~106 | SVG flame graph from folded stacks |
 | `ai_prompt.go` | ~103 | AI/LLM analysis prompt (see Chapter 13) |
 | `progress.go` | ~53 | Collection progress display |
+| `summary.go` | ~220 | Bounded human-readable report summaries |
+| `color.go` | ~20 | Terminal and `NO_COLOR` handling |
+
+## Text summaries
+
+`melisa collect --format text` prints a human-readable summary while JSON remains the default. `melisa show <report.json>` renders a saved report as text; `--format json` writes the typed JSON document instead. Both commands accept `-o` for a file.
+
+The summary includes host context, resource health, anomalies, collector issues, top processes, recommendations, and suggested next commands. Lines are capped at 100 columns. ANSI colors are used only on a terminal and are disabled for files, pipes, and whenever `NO_COLOR` is set. Golden tests cover healthy, degraded, and partial reports.
+
+## Exit statuses
+
+The default exit status remains 0 for anomalies and partial reports. `--fail-on=warning` or `--fail-on=critical` enables status reporting; the report is written before returning it. Warning returns 1, critical 2, partial reports or an unmet critical threshold 3, and collection errors 4. `--nagios` uses 0/1/2/3 for healthy/warning/critical/unknown, including collection errors. Ordinary CLI and output errors return 1.
 
 ## JSON Output
 
@@ -47,17 +59,13 @@ Ordinary unprivileged tests compile the schema and validate both the captured ex
 
 ## Flame Graph Generator
 
-### WriteFlamegraph()
+### WriteFlameGraph()
 
-```go
-func WriteFlamegraph(stacks []model.StackTrace, outputPath string) error {
-    // 1. Convert stacks to folded format
-    //    "main;handleRequest;db.Query 42"
-    //    "main;handleRequest;json.Marshal 15"
-    // 2. Generate SVG using flame graph algorithm
-    // 3. Write to output file
-}
+```bash
+melisa show /tmp/report.json --flamegraph /tmp/stacks.svg
 ```
+
+The command writes an SVG containing all positive-count stack traces in the saved report, in addition to its normal text or JSON output. It returns an error if no such stacks are available. FlameGraph output must be a file path, not stdout. The JSON `flamegraph_svg` field remains part of schema 1.1.0 and is not populated by this optional file export.
 
 Flame graphs visualize CPU profiling data:
 

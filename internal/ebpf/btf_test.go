@@ -41,12 +41,12 @@ func TestDetectBTF(t *testing.T) {
 }
 
 func TestNativePrograms(t *testing.T) {
-	if len(NativePrograms) < 1 {
-		t.Errorf("expected at least 1 native program, got %d", len(NativePrograms))
+	if len(NativePrograms()) < 1 {
+		t.Errorf("expected at least 1 native program, got %d", len(NativePrograms()))
 	}
 
 	// Verify all have names and categories
-	for _, prog := range NativePrograms {
+	for _, prog := range NativePrograms() {
 		if prog.Name == "" {
 			t.Error("program missing name")
 		}

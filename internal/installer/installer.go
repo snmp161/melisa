@@ -106,9 +106,12 @@ func DetectDistro() (*DistroInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read /etc/os-release: %w", err)
 	}
+	return parseOSRelease(data)
+}
 
+func parseOSRelease(data []byte) (*DistroInfo, error) {
 	info := &DistroInfo{}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) != 2 {
 			continue
@@ -154,7 +157,10 @@ func KernelVersion() (string, error) {
 // BuildPackageSteps returns the ordered list of package installations.
 func BuildPackageSteps(distro *DistroInfo) []PackageSet {
 	kernelVer, _ := KernelVersion()
+	return buildPackageSteps(distro, kernelVer)
+}
 
+func buildPackageSteps(distro *DistroInfo, kernelVer string) []PackageSet {
 	// Distro-aware apt packages: Debian uses different package names than Ubuntu
 	var aptHeaders, aptPerfTools []string
 	switch distro.ID {

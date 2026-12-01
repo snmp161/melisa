@@ -85,8 +85,10 @@ func (s *SecurityChecker) VerifyBinary(path string) bool {
     stat := info.Sys().(*syscall.Stat_t)
     // Must be owned by root (UID 0)
     if stat.Uid != 0 { return false }
-    // Must not be world-writable
-    if info.Mode()&0002 != 0 { return false }
+    // Must not be group/world-writable
+    if info.Mode()&0022 != 0 { return false }
+    // Non-sticky parent directories must not be group/world-writable
+    if writableParents(path) { return false }
     return true
 }
 ```
@@ -95,12 +97,14 @@ func (s *SecurityChecker) VerifyBinary(path string) bool {
 
 ```go
 var AllowedBinaryPaths = []string{
-    "/usr/share/bcc/tools",      // Ubuntu/Debian bcc-tools
-    "/usr/sbin",                  // System binaries
-    "/usr/bin",                   // Standard PATH
-    "/sbin",                      // Legacy system binaries
-    "/snap/bpftrace/current/bin", // Snap package
+    "/usr/share/bcc/tools",
+    "/usr/sbin",
+    "/usr/bin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    "/usr/share/bcc/tools/old",
 }
+// /snap/bin is excluded because snap dispatches through argv[0].
 ```
 
 ### Environment Sanitization
@@ -108,12 +112,13 @@ var AllowedBinaryPaths = []string{
 ```go
 func (s *SecurityChecker) SanitizeEnv() []string {
     return []string{
-        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
-        "HOME=/root",
-        "LANG=C",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME=",
+        "PYTHONNOUSERSITE=1",
+        // LANG/LC_ALL/TERM/TMPDIR may be retained from the caller.
     }
-    // Removes LD_PRELOAD, LD_LIBRARY_PATH, and all other
-    // potentially dangerous environment variables
+    // Caller PATH/HOME, LD_PRELOAD, LD_LIBRARY_PATH, secrets, and all
+    // other non-allow-listed environment variables are removed.
 }
 ```
 

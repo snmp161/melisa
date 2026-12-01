@@ -2,7 +2,7 @@
 
 ## Overview
 
-melisa's anomaly detection engine (`internal/model/anomaly.go`) applies **37 threshold rules** based on Brendan Gregg's recommended values and production best practices. Each rule evaluates a specific metric from collected data and flags it as `warning` or `critical`.
+melisa's anomaly detection engine (`internal/analysis/anomaly.go`) applies **37 threshold rules** based on Brendan Gregg's recommended values and production best practices. Each rule evaluates a specific metric from collected data and flags it as `warning` or `critical`.
 
 All rate-based rules use two-point sampling (delta/interval) to detect issues happening *right now*, not historical cumulative counters.
 
@@ -82,7 +82,7 @@ Each threshold has an evaluator function that extracts the metric from the repor
 
 | # | Metric | Warning | Critical | Source |
 |---|--------|---------|----------|--------|
-| 34 | cpu_throttling | > 100 periods | > 1000 periods | cgroup cpu.stat |
+| 34 | cpu_throttling | > 10% periods | > 50% periods | cgroup cpu.stat (two-point window) |
 | 35 | container_memory_usage | > 80% | > 95% | cgroup memory.current/max |
 
 ### System (1 rule)
@@ -99,13 +99,15 @@ Each threshold has an evaluator function that extracts the metric from the repor
 
 ### MCP Legacy Explanation IDs
 
-The MCP `list_anomalies` catalog includes the 37 active rules above plus three legacy explanation IDs retained for compatibility: `cpu_saturation`, `memory_saturation`, and `disk_latency`. The current detector does not emit these legacy IDs.
+The MCP `list_anomalies` catalog includes the 37 active rules above plus three legacy explanation IDs retained for compatibility: `cpu_saturation`, `memory_saturation`, and `disk_latency`. The current detector does not emit these legacy IDs. Each catalog entry includes a `legacy` boolean; explanations are embedded alongside the analysis rule catalog.
 
 ## Rate-Based Detection
 
 Rules marked `(rate)` use two-point sampling: the collector reads the counter before and after a 1-second interval, computes `delta / seconds`. This eliminates false positives from cumulative counters on long-uptime systems.
 
 Rate-based rules: softnet_dropped, softnet_time_squeeze, listen_overflows, tcp_abort_on_memory, udp_rcvbuf_errors, tcp_rcvq_drop, tcp_zero_window_drop, direct_reclaim_rate, compaction_stall_rate, thp_split_rate.
+
+Container throttling uses two `cpu.stat` samples as well: `nr_throttled / nr_periods` is a percentage of throttled periods in the collection window, and throttled time is evaluated against the quota budget for that same window. Cumulative counters since container start are not used. Disk saturation is average queue size from `weighted_io_ms / sample_interval` relative to `nr_requests`, not an instantaneous in-flight count. Network saturation uses drop, overflow, and retransmit rates rather than TIME_WAIT. IRQ imbalance is a real max/min ratio for multi-queue NICs and active NET_RX CPUs with at least 100 events per compared CPU; single-queue and low-traffic setups are skipped.
 
 ## Health Score
 

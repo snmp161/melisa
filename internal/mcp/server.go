@@ -12,22 +12,14 @@ import (
 // Server wraps the MCP server instance.
 type Server struct {
 	mcpServer *server.MCPServer
+	version   string
 }
 
 // NewServer creates a new MCP server with registered tools.
 func NewServer(version string) *Server {
-	// Set package-level version for handlers
-	mcpVersion = version
-
-	// Create MCP server
 	s := server.NewMCPServer("melisa", version, server.WithLogging())
-
-	// Register tools
-	registerTools(s)
-
-	return &Server{
-		mcpServer: s,
-	}
+	registerTools(s, newCollectionGate(), version)
+	return &Server{mcpServer: s, version: version}
 }
 
 // Start runs the server in stdio mode (blocking).
@@ -41,29 +33,48 @@ func (s *Server) serveStdio(ctx context.Context, stdin io.Reader, stdout io.Writ
 }
 
 // registerTools adds all supported tools to the server.
-func registerTools(s *server.MCPServer) {
+func registerTools(s *server.MCPServer, gate *collectionGate, version string) {
 	// Tool: get_health
 	healthTool := mcp.NewTool("get_health",
-		mcp.WithDescription("Quick system health check (Tier 1 metrics only). Returns 0-100 score, anomalies, and load average. Fast (~1s). No root required."),
+		mcp.WithDescription("Tier 1 health snapshot with score, anomalies, load average, and CPU saturation. Uses a 1s sample plus external utility time; some metrics depend on permissions."),
 	)
-	s.AddTool(healthTool, handleGetHealth)
+	s.AddTool(healthTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return withCollectionGate(ctx, request, gate, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return handleGetHealth(ctx, request, version)
+		})
+	})
 
 	// Tool: collect_metrics
 	collectTool := mcp.NewTool("collect_metrics",
-		mcp.WithDescription("Run full performance profile (Tier 1 + Tier 2/3 BCC/eBPF). Returns complete JSON report with AI analysis context. Requires root for Tier 2/3."),
+		mcp.WithDescription("Run a performance profile and return a compact summary with collector errors. Request explicit sections or the full report with detail. Tier 2/3 requires eBPF privileges."),
 		mcp.WithString("profile",
 			mcp.Description("Analysis depth: quick (10s, basic), standard (30s, all tools), deep (60s, + memleak/stacks)"),
 			mcp.DefaultString("quick"),
 			mcp.Enum("quick", "standard", "deep"),
 		),
 		mcp.WithString("focus",
-			mcp.Description("Subsystem to focus on: disk, network, stacks, or omit for all"),
+			mcp.Description("Comma-separated subsystems: disk, network, stacks, cpu, memory, process, container, or all"),
+		),
+		mcp.WithString("duration",
+			mcp.Description("Optional positive profile duration override, for example 2s or 1m"),
 		),
 		mcp.WithNumber("pid",
-			mcp.Description("Target PID for process-specific analysis"),
+			mcp.Description("Target positive integer PID for process-specific analysis"),
+		),
+		mcp.WithString("detail",
+			mcp.Description("Response detail level"),
+			mcp.DefaultString("summary"),
+			mcp.Enum("summary", "errors", "events", "histograms", "stacks", "data", "ai_prompt", "full"),
+		),
+		mcp.WithNumber("max_events",
+			mcp.Description("Maximum events per collector in event/full output (1-10000, default 100)"),
 		),
 	)
-	s.AddTool(collectTool, handleCollectMetrics)
+	s.AddTool(collectTool, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return withCollectionGate(ctx, request, gate, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return handleCollectMetrics(ctx, request, version)
+		})
+	})
 
 	// Tool: explain_anomaly
 	explainTool := mcp.NewTool("explain_anomaly",

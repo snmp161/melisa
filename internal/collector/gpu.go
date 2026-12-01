@@ -7,14 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // GPUCollector detects GPUs and PCIe topology.
@@ -27,15 +26,15 @@ func NewGPUCollector(sysRoot string) *GPUCollector {
 	return &GPUCollector{sysRoot: sysRoot, cmdRun: &ExecCommandRunner{}}
 }
 
-func (c *GPUCollector) Name() string     { return "gpu_pcie" }
-func (c *GPUCollector) Category() string { return "system" }
+func (*GPUCollector) Name() string              { return string(report.CollectorGPUPCIe) }
+func (*GPUCollector) Category() report.Category { return report.CategorySystem }
 func (c *GPUCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *GPUCollector) Collect(ctx context.Context, _ CollectConfig) (*report.Result, error) {
 	start := time.Now()
-	topo := &model.PCIeTopology{
+	topo := &report.PCIeTopology{
 		NICNUMAMap: make(map[string]int),
 	}
 
@@ -56,7 +55,7 @@ func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 
 	// An empty topology is a result too: no NVIDIA GPU and no NIC with
 	// NUMA affinity was found.
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
@@ -70,7 +69,7 @@ func (c *GPUCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.R
 // detectNvidiaGPUs queries nvidia-smi for GPU information. A missing
 // nvidia-smi means there is no NVIDIA GPU to query and is not an error; a
 // failing or hanging nvidia-smi is, since it often points to a driver problem.
-func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]model.GPUDevice, error) {
+func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]report.GPUDevice, error) {
 	// Dedicated 5s timeout — nvidia-smi can hang on driver issues
 	nvsmiCtx, nvsmiCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer nvsmiCancel()
@@ -84,14 +83,14 @@ func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]model.GPUDevice,
 		return nil, fmt.Errorf("nvidia-smi: %w", err)
 	}
 
-	var gpus []model.GPUDevice
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	var gpus []report.GPUDevice
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Split(line, ", ")
 		if len(fields) < 4 {
 			continue
 		}
 		idx, _ := strconv.Atoi(strings.TrimSpace(fields[0]))
-		gpu := model.GPUDevice{
+		gpu := report.GPUDevice{
 			Index:  idx,
 			Name:   strings.TrimSpace(fields[1]),
 			Driver: strings.TrimSpace(fields[2]),
@@ -113,8 +112,9 @@ func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]model.GPUDevice,
 			gpu.Temperature, _ = strconv.Atoi(strings.TrimSpace(fields[8]))
 		}
 		if len(fields) > 9 {
-			pw, _ := strconv.ParseFloat(strings.TrimSpace(fields[9]), 64)
-			gpu.PowerWatts = int(pw)
+			if pw, ok := finiteFloat(strings.TrimSpace(fields[9])); ok {
+				gpu.PowerWatts = int(pw)
+			}
 		}
 
 		// Get NUMA node from sysfs
@@ -126,7 +126,7 @@ func (c *GPUCollector) detectNvidiaGPUs(ctx context.Context) ([]model.GPUDevice,
 }
 
 // buildNICNUMAMap maps each physical NIC to its NUMA node.
-func (c *GPUCollector) buildNICNUMAMap(topo *model.PCIeTopology) {
+func (c *GPUCollector) buildNICNUMAMap(topo *report.PCIeTopology) {
 	netDir := filepath.Join(c.sysRoot, "class", "net")
 	entries, err := os.ReadDir(netDir)
 	if err != nil {
@@ -149,11 +149,11 @@ func (c *GPUCollector) buildNICNUMAMap(topo *model.PCIeTopology) {
 }
 
 // findCrossNUMAPairs identifies GPU-NIC pairs on different NUMA nodes.
-func (c *GPUCollector) findCrossNUMAPairs(topo *model.PCIeTopology) {
+func (*GPUCollector) findCrossNUMAPairs(topo *report.PCIeTopology) {
 	for _, gpu := range topo.GPUs {
 		for nic, nicNode := range topo.NICNUMAMap {
 			if gpu.NUMANode != nicNode && gpu.NUMANode >= 0 && nicNode >= 0 {
-				topo.CrossNUMAPairs = append(topo.CrossNUMAPairs, model.CrossNUMAPair{
+				topo.CrossNUMAPairs = append(topo.CrossNUMAPairs, report.CrossNUMAPair{
 					GPU:     gpu.Name,
 					GPUNode: gpu.NUMANode,
 					NIC:     nic,

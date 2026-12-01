@@ -1,9 +1,6 @@
 package observer
 
-import (
-	"math"
-	"testing"
-)
+import "testing"
 
 func TestParseProcStat(t *testing.T) {
 	// Realistic /proc/self/stat content
@@ -67,59 +64,6 @@ func TestParseProcIO_Empty(t *testing.T) {
 	r, w := parseProcIO("")
 	if r != 0 || w != 0 {
 		t.Errorf("empty io should return zeros, got read=%d write=%d", r, w)
-	}
-}
-
-func TestParseProcStatus(t *testing.T) {
-	content := `Name:	melisa
-Umask:	0022
-State:	S (sleeping)
-Tgid:	12345
-Pid:	12345
-Threads:	27
-voluntary_ctxt_switches:	500
-nonvoluntary_ctxt_switches:	100
-`
-	vol, nonvol := parseProcStatus(content)
-
-	if vol != 500 {
-		t.Errorf("voluntary = %d, want 500", vol)
-	}
-	if nonvol != 100 {
-		t.Errorf("nonvoluntary = %d, want 100", nonvol)
-	}
-}
-
-func TestParseProcStatus_Missing(t *testing.T) {
-	vol, nonvol := parseProcStatus("Name:\ttest\nState:\tR\n")
-	if vol != 0 || nonvol != 0 {
-		t.Errorf("missing fields should return zeros, got vol=%d nonvol=%d", vol, nonvol)
-	}
-}
-
-func TestTicksToMs(t *testing.T) {
-	// 100 ticks at 100 Hz = 1000 ms
-	if got := ticksToMs(100); got != 1000 {
-		t.Errorf("ticksToMs(100) = %d, want 1000", got)
-	}
-	if got := ticksToMs(0); got != 0 {
-		t.Errorf("ticksToMs(0) = %d, want 0", got)
-	}
-	if got := ticksToMs(1); got != 10 {
-		t.Errorf("ticksToMs(1) = %d, want 10", got)
-	}
-	if got := ticksToMs(math.MaxUint64); got != math.MaxInt64 {
-		t.Errorf("ticksToMs(MaxUint64) = %d, want saturation at MaxInt64", got)
-	}
-}
-
-func TestTickIncrease(t *testing.T) {
-	if got := tickIncrease(100, 250); got != 150 {
-		t.Errorf("tickIncrease(100, 250) = %d, want 150", got)
-	}
-	// readProcSnapshot returns zeros for a process that exited.
-	if got := tickIncrease(100, 0); got != 0 {
-		t.Errorf("tickIncrease(100, 0) = %d, want 0", got)
 	}
 }
 

@@ -1,36 +1,35 @@
 package diff
 
 import (
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 func TestCompareReports(t *testing.T) {
-	baseline := &model.Report{
-		Metadata: model.Metadata{Timestamp: "2024-01-01T00:00:00Z"},
-		Summary: model.Summary{
+	baseline := &report.Report{
+		Metadata: report.Metadata{Timestamp: "2024-01-01T00:00:00Z"},
+		Summary: report.Summary{
 			HealthScore: 80,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu":    {Utilization: 40, Saturation: 0},
 				"memory": {Utilization: 50, Saturation: 5},
 			},
 		},
-		Categories: map[string][]model.Result{},
+		Categories: map[string][]report.Result{},
 	}
 
-	current := &model.Report{
-		Metadata: model.Metadata{Timestamp: "2024-01-02T00:00:00Z"},
-		Summary: model.Summary{
+	current := &report.Report{
+		Metadata: report.Metadata{Timestamp: "2024-01-02T00:00:00Z"},
+		Summary: report.Summary{
 			HealthScore: 60,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu":    {Utilization: 90, Saturation: 20},
 				"memory": {Utilization: 55, Saturation: 5},
 			},
 		},
-		Categories: map[string][]model.Result{},
+		Categories: map[string][]report.Result{},
 	}
 
 	diff := Compare(baseline, current)
@@ -64,18 +63,18 @@ func TestCompareReports(t *testing.T) {
 }
 
 func TestCompareIdentical(t *testing.T) {
-	report := &model.Report{
-		Metadata: model.Metadata{Timestamp: "2024-01-01T00:00:00Z"},
-		Summary: model.Summary{
+	reportData := &report.Report{
+		Metadata: report.Metadata{Timestamp: "2024-01-01T00:00:00Z"},
+		Summary: report.Summary{
 			HealthScore: 90,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu": {Utilization: 50, Saturation: 0},
 			},
 		},
-		Categories: map[string][]model.Result{},
+		Categories: map[string][]report.Result{},
 	}
 
-	diff := Compare(report, report)
+	diff := Compare(reportData, reportData)
 	if diff.HealthDelta != 0 {
 		t.Errorf("health delta = %d, want 0", diff.HealthDelta)
 	}
@@ -85,26 +84,26 @@ func TestCompareIdentical(t *testing.T) {
 }
 
 func TestCompareImprovement(t *testing.T) {
-	baseline := &model.Report{
-		Metadata: model.Metadata{Timestamp: "before"},
-		Summary: model.Summary{
+	baseline := &report.Report{
+		Metadata: report.Metadata{Timestamp: "before"},
+		Summary: report.Summary{
 			HealthScore: 50,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu": {Utilization: 90, Saturation: 30, Errors: 100},
 			},
 		},
-		Categories: map[string][]model.Result{},
+		Categories: map[string][]report.Result{},
 	}
 
-	current := &model.Report{
-		Metadata: model.Metadata{Timestamp: "after"},
-		Summary: model.Summary{
+	current := &report.Report{
+		Metadata: report.Metadata{Timestamp: "after"},
+		Summary: report.Summary{
 			HealthScore: 95,
-			Resources: map[string]model.USEMetric{
+			Resources: map[string]report.USEMetric{
 				"cpu": {Utilization: 30, Saturation: 0, Errors: 0},
 			},
 		},
-		Categories: map[string][]model.Result{},
+		Categories: map[string][]report.Result{},
 	}
 
 	diff := Compare(baseline, current)
@@ -142,7 +141,7 @@ func TestFormatDiff(t *testing.T) {
 func TestLegacyMelisaiReportCompatibility(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.json")
 	data := []byte(`{
-		"metadata": {"tool": "melisai", "schema_version": "` + model.SchemaVersion + `", "timestamp": "before"},
+		"metadata": {"tool": "melisai", "schema_version": "` + report.SchemaVersion + `", "timestamp": "before"},
 		"categories": {},
 		"summary": {"health_score": 80, "anomalies": [], "resources": {}}
 	}`)
@@ -158,10 +157,10 @@ func TestLegacyMelisaiReportCompatibility(t *testing.T) {
 		t.Fatalf("legacy tool = %q, want melisai", legacy.Metadata.Tool)
 	}
 
-	current := &model.Report{
-		Metadata:   model.Metadata{Tool: "melisa", Timestamp: "after"},
-		Summary:    model.Summary{HealthScore: 90, Resources: map[string]model.USEMetric{}},
-		Categories: map[string][]model.Result{},
+	current := &report.Report{
+		Metadata:   report.Metadata{Tool: "melisa", Timestamp: "after"},
+		Summary:    report.Summary{HealthScore: 90, Resources: map[string]report.USEMetric{}},
+		Categories: map[string][]report.Result{},
 	}
 	if got := Compare(legacy, current).HealthDelta; got != 10 {
 		t.Errorf("health delta = %d, want 10", got)

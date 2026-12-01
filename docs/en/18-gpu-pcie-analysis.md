@@ -30,7 +30,7 @@ The kernel does not warn you. `nvidia-smi` does not warn you. Applications see s
 
 ## Data Structures
 
-Three types in `internal/model/types.go`:
+Three types in `internal/report/types.go`:
 
 ```go
 type GPUDevice struct {
@@ -117,7 +117,7 @@ if gpu.NUMANode != nicNode && gpu.NUMANode >= 0 && nicNode >= 0 {
 
 ## Anomaly Detection
 
-The `gpu_nic_cross_numa` rule in `internal/model/anomaly.go`:
+The `gpu_nic_cross_numa` rule in `internal/analysis/thresholds.go`:
 
 ```go
 {
@@ -341,8 +341,8 @@ melisa's cross-NUMA detection is particularly valuable here: a misconfigured top
 | What | Where |
 |------|-------|
 | Collector source | `internal/collector/gpu.go` |
-| Model types | `internal/model/types.go` (GPUDevice, PCIeTopology, CrossNUMAPair) |
-| Anomaly rule | `internal/model/anomaly.go` (`gpu_nic_cross_numa`) |
+| Model types | `internal/report/types.go` (GPUDevice, PCIeTopology, CrossNUMAPair) |
+| Anomaly rule | `internal/analysis/thresholds.go` (`gpu_nic_cross_numa`) |
 | GPU NUMA sysfs | `/sys/bus/pci/devices/<bus_id>/numa_node` |
 | NIC NUMA sysfs | `/sys/class/net/<iface>/device/numa_node` |
 | nvidia-smi topology | `nvidia-smi topo -m` |

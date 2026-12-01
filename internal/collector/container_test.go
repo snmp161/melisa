@@ -2,10 +2,12 @@ package collector
 
 import (
 	"context"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ---------- Category (regression for bug #2) ----------
@@ -226,5 +228,59 @@ func TestContainerCollectTargetCgroup(t *testing.T) {
 				t.Fatalf("Collect: %v", err)
 			}
 		})
+	}
+}
+
+func TestContainerCollectThrottlingWindow(t *testing.T) {
+	procRoot := t.TempDir()
+	sysRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(procRoot, "1"), 0o700); err != nil {
+		t.Fatalf("mkdir proc: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(procRoot, "1", "cgroup"), []byte("0::/docker/fixture\n"), 0o600); err != nil {
+		t.Fatalf("write cgroup: %v", err)
+	}
+	cgroupDir := filepath.Join(sysRoot, "fs", "cgroup")
+	if err := os.MkdirAll(cgroupDir, 0o700); err != nil {
+		t.Fatalf("mkdir cgroup: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "cgroup.controllers"), []byte("cpu memory\n"), 0o600); err != nil {
+		t.Fatalf("write controllers: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(cgroupDir, "cpu.max"), []byte("1 2\n"), 0o600); err != nil {
+		t.Fatalf("write cpu.max: %v", err)
+	}
+	statPath := filepath.Join(cgroupDir, "cpu.stat")
+	first := "nr_periods 100\nnr_throttled 25\nthrottled_usec 500000\n"
+	second := "nr_periods 200\nnr_throttled 50\nthrottled_usec 1000000\n"
+	if err := os.WriteFile(statPath, []byte(first), 0o600); err != nil {
+		t.Fatalf("write first cpu.stat: %v", err)
+	}
+	updateDone := make(chan error, 1)
+	time.AfterFunc(20*time.Millisecond, func() {
+		updateDone <- os.WriteFile(statPath, []byte(second), 0o600)
+	})
+
+	cfg := DefaultConfig()
+	cfg.SampleInterval = 100 * time.Millisecond
+	result, err := NewContainerCollector(procRoot, sysRoot).Collect(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if err := <-updateDone; err != nil {
+		t.Fatalf("write second cpu.stat: %v", err)
+	}
+	data, ok := result.Data.(*report.ContainerData)
+	if !ok {
+		t.Fatalf("data type = %T", result.Data)
+	}
+	if data.CPUPeriodsDelta != 100 || data.CPUThrottledPeriodsDelta != 25 || data.CPUThrottledTimeDelta != 500000 {
+		t.Errorf("window deltas = %+v", data)
+	}
+	if data.CPUPeriods != 200 || data.CPUThrottledPeriods != 50 {
+		t.Errorf("cumulative counters = %+v", data)
+	}
+	if data.CPUWindowSeconds != 0.1 {
+		t.Errorf("window seconds = %v", data.CPUWindowSeconds)
 	}
 }

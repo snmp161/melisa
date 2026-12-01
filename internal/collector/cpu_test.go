@@ -2,14 +2,13 @@ package collector
 
 import (
 	"context"
+	"github.com/snmp161/melisa/internal/report"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // testdataProc returns the absolute path to the shared testdata/proc directory.
@@ -35,7 +34,7 @@ func floatEq(a, b, tolerance float64) bool {
 
 func TestReadProcStat(t *testing.T) {
 	procRoot := testdataProc(t)
-	c := NewCPUCollector(procRoot)
+	c := newCPUCollector(procRoot)
 
 	agg, perCPU, ctxSw, err := c.readProcStat()
 	if err != nil {
@@ -80,7 +79,7 @@ func TestReadProcStat(t *testing.T) {
 	}
 
 	// Each cpuN has: 25000 500 7500 200000 1250 250 125 0
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		cpu, ok := perCPU[i]
 		if !ok {
 			t.Errorf("per-CPU[%d] not found", i)
@@ -108,7 +107,7 @@ func TestReadProcStat(t *testing.T) {
 }
 
 func TestReadProcStat_MissingFile(t *testing.T) {
-	c := NewCPUCollector("/nonexistent/path")
+	c := newCPUCollector("/nonexistent/path")
 
 	if _, _, _, err := c.readProcStat(); err == nil {
 		t.Fatal("readProcStat: want error for missing /proc/stat, got nil")
@@ -140,7 +139,7 @@ func TestReadProcStat_InvalidSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := NewCPUCollector(tmp).readProcStat(); err == nil {
+			if _, _, _, err := newCPUCollector(tmp).readProcStat(); err == nil {
 				t.Error("readProcStat: want error, got nil")
 			}
 		})
@@ -148,7 +147,7 @@ func TestReadProcStat_InvalidSource(t *testing.T) {
 }
 
 // mustComputeDelta calls computeDelta and fails the test on error.
-func mustComputeDelta(t *testing.T, c *CPUCollector, before, after cpuTimes) *model.CPUData {
+func mustComputeDelta(t *testing.T, c *CPUCollector, before, after cpuTimes) *report.CPUData {
 	t.Helper()
 	data, err := c.computeDelta(before, after)
 	if err != nil {
@@ -160,7 +159,7 @@ func mustComputeDelta(t *testing.T, c *CPUCollector, before, after cpuTimes) *mo
 // --- Test computeDelta ---
 
 func TestComputeDelta(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	before := cpuTimes{
 		user: 100, nice: 10, system: 50, idle: 800,
@@ -222,7 +221,7 @@ func TestComputeDelta(t *testing.T) {
 }
 
 func TestComputeDelta_ZeroInterval(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	same := cpuTimes{
 		user: 100, nice: 10, system: 50, idle: 800,
@@ -241,7 +240,7 @@ func TestComputeDelta_ZeroInterval(t *testing.T) {
 }
 
 func TestComputeDelta_DecreasingCounter(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	// proc(5): iowait can decrease. It must count as zero, not wrap around.
 	before := cpuTimes{user: 100, idle: 800, iowait: 50}
@@ -261,7 +260,7 @@ func TestCPUCollect_NoData(t *testing.T) {
 	cfg := CollectConfig{SampleInterval: time.Millisecond}
 
 	t.Run("missing /proc/stat", func(t *testing.T) {
-		result, err := NewCPUCollector(t.TempDir()).Collect(context.Background(), cfg)
+		result, err := newCPUCollector(t.TempDir()).Collect(context.Background(), cfg)
 		if err == nil {
 			t.Fatalf("Collect: want error, got result %+v", result)
 		}
@@ -273,7 +272,7 @@ func TestCPUCollect_NoData(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(tmp, "stat"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		result, err := NewCPUCollector(tmp).Collect(context.Background(), cfg)
+		result, err := newCPUCollector(tmp).Collect(context.Background(), cfg)
 		if err == nil {
 			t.Fatalf("Collect: want error, got result %+v", result)
 		}
@@ -284,7 +283,7 @@ func TestCPUCollect_NoData(t *testing.T) {
 }
 
 func TestComputeDelta_FullCPU(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	before := cpuTimes{user: 0, system: 0, idle: 1000}
 	after := cpuTimes{user: 500, system: 500, idle: 1000}
@@ -306,7 +305,7 @@ func TestComputeDelta_FullCPU(t *testing.T) {
 // --- Test computePerCPUDeltas (sort order regression) ---
 
 func TestComputePerCPUDeltas_DeterministicOrder(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	// Build before/after maps with non-sequential CPU numbers to test sort.
 	before := map[int]cpuTimes{
@@ -337,7 +336,7 @@ func TestComputePerCPUDeltas_DeterministicOrder(t *testing.T) {
 	}
 
 	// Verify stability: run it multiple times, order must never change.
-	for run := 0; run < 50; run++ {
+	for run := range 50 {
 		r := c.computePerCPUDeltas(before, after)
 		for i, want := range expectedOrder {
 			if r[i].CPU != want {
@@ -349,7 +348,7 @@ func TestComputePerCPUDeltas_DeterministicOrder(t *testing.T) {
 }
 
 func TestComputePerCPUDeltas_MissingCPUInBefore(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	before := map[int]cpuTimes{
 		0: {user: 50, idle: 950},
@@ -372,7 +371,7 @@ func TestComputePerCPUDeltas_MissingCPUInBefore(t *testing.T) {
 }
 
 func TestComputePerCPUDeltas_ZeroDelta(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	same := map[int]cpuTimes{
 		0: {user: 100, idle: 900},
@@ -388,7 +387,7 @@ func TestComputePerCPUDeltas_ZeroDelta(t *testing.T) {
 }
 
 func TestComputePerCPUDeltas_Percentages(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	before := map[int]cpuTimes{
 		0: {user: 0, nice: 0, system: 0, idle: 1000, iowait: 0},
@@ -423,7 +422,7 @@ func TestComputePerCPUDeltas_Percentages(t *testing.T) {
 
 func TestReadLoadAvg(t *testing.T) {
 	procRoot := testdataProc(t)
-	c := NewCPUCollector(procRoot)
+	c := newCPUCollector(procRoot)
 
 	la1, la5, la15 := c.readLoadAvg()
 
@@ -440,7 +439,7 @@ func TestReadLoadAvg(t *testing.T) {
 }
 
 func TestReadLoadAvg_MissingFile(t *testing.T) {
-	c := NewCPUCollector("/nonexistent/path")
+	c := newCPUCollector("/nonexistent/path")
 
 	la1, la5, la15 := c.readLoadAvg()
 
@@ -457,7 +456,7 @@ func TestReadLoadAvg_MalformedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := NewCPUCollector(tmp)
+	c := newCPUCollector(tmp)
 	la1, la5, la15 := c.readLoadAvg()
 
 	if la1 != 0 || la5 != 0 || la15 != 0 {
@@ -469,7 +468,7 @@ func TestReadLoadAvg_MalformedContent(t *testing.T) {
 
 func TestParseCPUPSI(t *testing.T) {
 	procRoot := testdataProc(t)
-	c := NewCPUCollector(procRoot)
+	c := newCPUCollector(procRoot)
 
 	// Use computeDelta to get a real *model.CPUData, then call parseCPUPSI.
 	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
@@ -484,7 +483,7 @@ func TestParseCPUPSI(t *testing.T) {
 }
 
 func TestParseCPUPSI_MissingFile(t *testing.T) {
-	c := NewCPUCollector("/nonexistent/path")
+	c := newCPUCollector("/nonexistent/path")
 
 	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
 	c.parseCPUPSI(data)
@@ -508,7 +507,7 @@ func TestParseCPUPSI_FullLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := NewCPUCollector(tmp)
+	c := newCPUCollector(tmp)
 	data := mustComputeDelta(t, c, cpuTimes{idle: 1000}, cpuTimes{idle: 2000})
 	c.parseCPUPSI(data)
 
@@ -523,7 +522,7 @@ func TestParseCPUPSI_FullLine(t *testing.T) {
 // --- Test edge cases: overflow simulation ---
 
 func TestComputeDelta_LargeValues(t *testing.T) {
-	c := NewCPUCollector("")
+	c := newCPUCollector("")
 
 	// Simulate large counter values close to uint64 range.
 	before := cpuTimes{
@@ -557,7 +556,7 @@ func TestReadProcStat_MinimalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := NewCPUCollector(tmp)
+	c := newCPUCollector(tmp)
 	agg, perCPU, ctxSw, err := c.readProcStat()
 	if err != nil {
 		t.Fatalf("readProcStat: %v", err)
@@ -588,7 +587,7 @@ func TestReadProcStat_ShortFields(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	c := NewCPUCollector(tmp)
+	c := newCPUCollector(tmp)
 	agg, perCPU, ctxSw, err := c.readProcStat()
 	if err != nil {
 		t.Fatalf("readProcStat: %v", err)
@@ -605,10 +604,14 @@ func TestReadProcStat_ShortFields(t *testing.T) {
 	}
 }
 
+func newCPUCollector(procRoot string) *CPUCollector {
+	return NewCPUCollectorWithRoots(procRoot, "")
+}
+
 // --- Test constructor and interface ---
 
-func TestNewCPUCollector(t *testing.T) {
-	c := NewCPUCollector("/test/proc")
+func TestCPUCollectorConstructor(t *testing.T) {
+	c := newCPUCollector("/test/proc")
 
 	if c.procRoot != "/test/proc" {
 		t.Errorf("procRoot = %q, want /test/proc", c.procRoot)

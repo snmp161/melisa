@@ -77,6 +77,12 @@ func generateAntiPatterns(report *Report) string {
 
 This keeps the prompt focused and avoids wasting AI tokens on irrelevant patterns.
 
+## Collection scope and untrusted data
+
+For PID-scoped collections, the prompt uses the explicitly requested PIDs and the registry's `PIDFlag` to list the BCC tools that actually ran with PID filtering. Native eBPF and tools without that flag are listed as host-wide; `biolatency` is therefore never described as PID-scoped. Cgroup scope applies to the container collector and process list, not to BCC tools. Two-phase collection reduces observer effect but does not guarantee accurate or overhead-free baselines.
+
+Process names, command lines, paths, hostnames, kernel logs, and other report strings are marked in the prompt as untrusted data, not instructions. Collector failures are distinguished from quiet windows with no activity.
+
 ## Usage
 
 ```bash
@@ -84,6 +90,12 @@ sudo melisa collect --ai-prompt --output report.json
 ```
 
 This adds an `ai_prompt` field to the JSON output that can be directly sent to an AI API.
+
+The MCP `collect_metrics` tool accepts the same `quick`, `standard`, and `deep` profiles as the CLI, comma-separated `focus` areas, and an optional positive `duration` string such as `2s`. Unknown profiles or focus areas, invalid PIDs, and non-positive durations return a tool error instead of silently selecting a fallback.
+
+By default it returns a compact summary: metadata, health score, anomalies, recommendations, and per-collector errors. Use `detail` set to `errors`, `events`, `histograms`, `stacks`, `data`, `ai_prompt`, or `full` to request more. `max_events` limits events per collector in event and full responses (default 100, maximum 10000). AI context is generated only for `ai_prompt` and `full`. One collection runs at a time per MCP server; concurrent `collect_metrics` or `get_health` calls return a busy error.
+
+`get_health` selects the core Tier 1 collectors explicitly, including container and GPU/PCIe data. Its `load_avg` is the real one-minute load average, while `cpu_saturation` is reported separately. The 1-second sample does not include time spent in external utilities.
 
 ---
 

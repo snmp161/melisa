@@ -9,6 +9,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/snmp161/melisa/internal/analysis"
 )
 
 type stdioEnvelope struct {
@@ -190,13 +192,23 @@ func TestServerStdioProtocol(t *testing.T) {
 		t.Fatalf("unexpected tool content: %+v", callResult.Content)
 	}
 	var anomalies []struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Legacy bool   `json:"legacy"`
 	}
 	if err := json.Unmarshal([]byte(callResult.Content[0].Text), &anomalies); err != nil {
 		t.Fatalf("decode anomaly list: %v", err)
 	}
-	if len(anomalies) != len(anomalyExplanations) {
-		t.Errorf("anomaly count = %d, want %d", len(anomalies), len(anomalyExplanations))
+	if len(anomalies) != len(analysis.AnomalyCatalog()) {
+		t.Errorf("anomaly count = %d, want %d", len(anomalies), len(analysis.AnomalyCatalog()))
+	}
+	legacyCount := 0
+	for _, anomaly := range anomalies {
+		if anomaly.Legacy {
+			legacyCount++
+		}
+	}
+	if legacyCount != 3 {
+		t.Errorf("legacy count = %d, want 3", legacyCount)
 	}
 
 	select {

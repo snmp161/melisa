@@ -2,7 +2,7 @@ package observer
 
 import (
 	"os"
-	"sort"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -75,16 +75,10 @@ func TestPIDTracker_AllPIDs(t *testing.T) {
 		t.Fatalf("AllPIDs() returned %d PIDs, want 3", len(pids))
 	}
 
-	sort.Ints(pids)
+	slices.Sort(pids)
 	selfPID := tracker.SelfPID()
 
-	found := false
-	for _, pid := range pids {
-		if pid == selfPID {
-			found = true
-			break
-		}
-	}
+	found := slices.Contains(pids, selfPID)
 	if !found {
 		t.Error("AllPIDs() should include self PID")
 	}
@@ -95,7 +89,7 @@ func TestPIDTracker_Concurrent(t *testing.T) {
 	var wg sync.WaitGroup
 
 	// Concurrent adds
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		wg.Add(1)
 		go func(pid int) {
 			defer wg.Done()
@@ -110,7 +104,7 @@ func TestPIDTracker_Concurrent(t *testing.T) {
 	}
 
 	// Concurrent removes
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		wg.Add(1)
 		go func(pid int) {
 			defer wg.Done()

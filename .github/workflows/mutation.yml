@@ -1,0 +1,69 @@
+name: Mutation testing
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "internal/analysis/**"
+      - "internal/bcc/**"
+      - "internal/diff/**"
+      - "scripts/ci/mutation*"
+      - "Makefile"
+      - ".github/workflows/mutation.yml"
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mutation:
+    name: Logic package mutants
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    env:
+      GOTOOLCHAIN: go1.27.4
+      MUTATION_REQUIRE_CORE: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+
+      - name: Run mutation tests
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            export MUTATION_DIFF="origin/$GITHUB_BASE_REF"
+          fi
+          make mutation
+
+      - name: Publish mutation summary
+        if: always()
+        run: |
+          if [[ -f .cache/mutation/summary.md ]]; then
+            cat .cache/mutation/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload mutation reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-${{ github.event_name }}-${{ github.run_id }}
+          path: .cache/mutation/
+          if-no-files-found: warn
+          retention-days: 7

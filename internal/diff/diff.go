@@ -2,13 +2,14 @@
 package diff
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"math"
 	"os"
+	"slices"
 	"strings"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // DiffReport contains the comparison between two reports.
@@ -20,6 +21,7 @@ type DiffReport struct {
 	Regressions  int            `json:"regressions"`
 	Improvements int            `json:"improvements"`
 	HealthDelta  int            `json:"health_delta"` // positive = improved
+	Warnings     []string       `json:"warnings,omitempty"`
 }
 
 // MetricChange represents a single metric difference between reports.
@@ -36,22 +38,22 @@ type MetricChange struct {
 
 // LoadReport reads and parses a JSON report file using streaming decode
 // to avoid holding both raw bytes and parsed struct in memory simultaneously.
-func LoadReport(path string) (*model.Report, error) {
+func LoadReport(path string) (*report.Report, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 
-	var report model.Report
-	if err := json.NewDecoder(f).Decode(&report); err != nil {
+	var reportData report.Report
+	if err := json.NewDecoder(f).Decode(&reportData); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return &report, nil
+	return &reportData, nil
 }
 
 // Compare computes differences between two reports.
-func Compare(baseline, current *model.Report) *DiffReport {
+func Compare(baseline, current *report.Report) *DiffReport {
 	diff := &DiffReport{
 		Baseline:    baseline.Metadata.Timestamp,
 		Current:     current.Metadata.Timestamp,
@@ -95,6 +97,11 @@ func Compare(baseline, current *model.Report) *DiffReport {
 	// Compare histogram p99 values
 	compareHistograms(diff, baseline, current)
 
+	addCompatibilityWarnings(diff, baseline, current)
+	slices.SortFunc(diff.Changes, func(a, b MetricChange) int {
+		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.Metric, b.Metric))
+	})
+
 	// Tally regressions vs improvements
 	for _, c := range diff.Changes {
 		switch c.Direction {
@@ -106,6 +113,18 @@ func Compare(baseline, current *model.Report) *DiffReport {
 	}
 
 	return diff
+}
+
+func addCompatibilityWarnings(diff *DiffReport, baseline, current *report.Report) {
+	if baseline.Metadata.Hostname != "" && current.Metadata.Hostname != "" && baseline.Metadata.Hostname != current.Metadata.Hostname {
+		diff.Warnings = append(diff.Warnings, fmt.Sprintf("different hosts: baseline %q, current %q", baseline.Metadata.Hostname, current.Metadata.Hostname))
+	}
+	if baseline.Metadata.Profile != "" && current.Metadata.Profile != "" && baseline.Metadata.Profile != current.Metadata.Profile {
+		diff.Warnings = append(diff.Warnings, fmt.Sprintf("different profiles: baseline %q, current %q", baseline.Metadata.Profile, current.Metadata.Profile))
+	}
+	if baseline.Metadata.SchemaVersion != "" && current.Metadata.SchemaVersion != "" && baseline.Metadata.SchemaVersion != current.Metadata.SchemaVersion {
+		diff.Warnings = append(diff.Warnings, fmt.Sprintf("different schema versions: baseline %q, current %q", baseline.Metadata.SchemaVersion, current.Metadata.SchemaVersion))
+	}
 }
 
 func addChange(diff *DiffReport, category, metric string, oldVal, newVal float64, higherIsWorse bool) {
@@ -155,7 +174,7 @@ func addChange(diff *DiffReport, category, metric string, oldVal, newVal float64
 	})
 }
 
-func compareHistograms(diff *DiffReport, baseline, current *model.Report) {
+func compareHistograms(diff *DiffReport, baseline, current *report.Report) {
 	oldHists := collectHistograms(baseline)
 	newHists := collectHistograms(current)
 
@@ -167,9 +186,9 @@ func compareHistograms(diff *DiffReport, baseline, current *model.Report) {
 	}
 }
 
-func collectHistograms(report *model.Report) map[string]model.Histogram {
-	hists := make(map[string]model.Histogram)
-	for _, results := range report.Categories {
+func collectHistograms(reportData *report.Report) map[string]report.Histogram {
+	hists := make(map[string]report.Histogram)
+	for _, results := range reportData.Categories {
 		for _, r := range results {
 			for _, h := range r.Histograms {
 				hists[h.Name] = h
@@ -179,10 +198,10 @@ func collectHistograms(report *model.Report) map[string]model.Histogram {
 	return hists
 }
 
-func extractCPU(report *model.Report) *model.CPUData {
-	if results, ok := report.Categories["cpu"]; ok {
+func extractCPU(reportData *report.Report) *report.CPUData {
+	if results, ok := reportData.Categories["cpu"]; ok {
 		for _, r := range results {
-			if cpu, ok := r.Data.(*model.CPUData); ok {
+			if cpu, ok := r.Data.(*report.CPUData); ok {
 				return cpu
 			}
 		}
@@ -190,10 +209,10 @@ func extractCPU(report *model.Report) *model.CPUData {
 	return nil
 }
 
-func extractMemory(report *model.Report) *model.MemoryData {
-	if results, ok := report.Categories["memory"]; ok {
+func extractMemory(reportData *report.Report) *report.MemoryData {
+	if results, ok := reportData.Categories["memory"]; ok {
 		for _, r := range results {
-			if mem, ok := r.Data.(*model.MemoryData); ok {
+			if mem, ok := r.Data.(*report.MemoryData); ok {
 				return mem
 			}
 		}
@@ -216,7 +235,11 @@ func FormatDiff(d *DiffReport) string {
 		symbol = "↓"
 	}
 	fmt.Fprintf(&sb, "Health Score: %+d %s\n", d.HealthDelta, symbol)
-	fmt.Fprintf(&sb, "Regressions: %d, Improvements: %d\n\n", d.Regressions, d.Improvements)
+	fmt.Fprintf(&sb, "Regressions: %d, Improvements: %d\n", d.Regressions, d.Improvements)
+	for _, warning := range d.Warnings {
+		fmt.Fprintf(&sb, "WARNING: %s\n", warning)
+	}
+	sb.WriteString("\n")
 
 	// Show regressions first
 	if d.Regressions > 0 {

@@ -9,58 +9,59 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/cilium/ebpf/perf"
 	"github.com/snmp161/melisa/internal/ebpf"
-	"github.com/snmp161/melisa/internal/model"
+	generated "github.com/snmp161/melisa/internal/ebpf/bpf"
+	"github.com/snmp161/melisa/internal/report"
 )
 
-// TcpretransEvent must match the C struct in internal/ebpf/c/tcpretrans.bpf.c.
-// Layout: pid(4) + saddr(4) + daddr(4) + lport(2) + dport(2) + state(4) + type(1) + pad(3) + comm(16) = 40 bytes
-type TcpretransEvent struct {
-	Pid   uint32
-	Saddr uint32
-	Daddr uint32
-	Lport uint16
-	Dport uint16
-	State uint32
-	Type  uint8
-	_     [3]byte // padding
-	Comm  [16]byte
+type nativeLoader interface {
+	CanLoad() bool
+	TryLoad(context.Context, *ebpf.ProgramSpec) (*ebpf.LoadedProgram, error)
 }
 
-// tcpretransEventMinSize is the minimum expected size of a raw perf event sample.
-const tcpretransEventMinSize = 28 // pid + saddr + daddr + lport + dport + state + type
+type perfEventReader interface {
+	Read() (perf.Record, error)
+	Close() error
+}
+
+type nativeReaderFactory func(*ebpf.LoadedProgram) (perfEventReader, error)
 
 type NativeTcpretransCollector struct {
-	loader *ebpf.Loader
+	loader          nativeLoader
+	checkPrivileges func() error
+	newReader       nativeReaderFactory
+	objectAvailable func(*ebpf.ProgramSpec) bool
 }
 
-func NewNativeTcpretransCollector(loader *ebpf.Loader) *NativeTcpretransCollector {
-	return &NativeTcpretransCollector{loader: loader}
+func NewNativeTcpretransCollector(loader nativeLoader) *NativeTcpretransCollector {
+	return &NativeTcpretransCollector{
+		loader: loader, checkPrivileges: checkBPFAccess,
+		newReader: defaultTCPRetransReader, objectAvailable: nativeObjectAvailable,
+	}
 }
 
-func (c *NativeTcpretransCollector) Name() string {
-	return "tcpretrans"
+func (*NativeTcpretransCollector) Name() string {
+	return string(report.CollectorTCPRetrans)
 }
 
-func (c *NativeTcpretransCollector) Category() string {
-	return "network"
+func (*NativeTcpretransCollector) Category() report.Category {
+	return report.CategoryNetwork
 }
 
 func (c *NativeTcpretransCollector) Available() Availability {
+	if err := c.checkPrivileges(); err != nil {
+		return Availability{Tier: 0, Reason: "eBPF privileges unavailable: " + err.Error()}
+	}
 	if !c.loader.CanLoad() {
 		return Availability{Tier: 0, Reason: "BTF/CO-RE unavailable"}
 	}
-	// Locate the BPF object — prefer embedded (release builds), fall back to
-	// the disk path for local dev builds produced by `make generate`.
-	for _, s := range ebpf.NativePrograms {
+	for _, s := range ebpf.NativePrograms() {
 		if s.Name == "tcpretrans" {
-			if len(ebpf.LoadEmbeddedObject(filepath.Base(s.ObjectFile))) > 0 {
-				return Availability{Tier: 3}
-			}
-			if _, err := os.Stat(s.ObjectFile); err == nil {
+			if c.objectAvailable(&s) {
 				return Availability{Tier: 3}
 			}
 			return Availability{Tier: 0, Reason: "BPF object not embedded and not found on disk: " + s.ObjectFile}
@@ -69,10 +70,40 @@ func (c *NativeTcpretransCollector) Available() Availability {
 	return Availability{Tier: 0, Reason: "tcpretrans program spec not found"}
 }
 
-func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func nativeObjectAvailable(spec *ebpf.ProgramSpec) bool {
+	if len(ebpf.LoadEmbeddedObject(filepath.Base(spec.ObjectFile))) > 0 {
+		return true
+	}
+	_, err := os.Stat(spec.ObjectFile)
+	return err == nil
+}
+
+func defaultTCPRetransReader(prog *ebpf.LoadedProgram) (perfEventReader, error) {
+	eventsMap := prog.EventsMap
+	if eventsMap == nil && prog.Collection != nil {
+		eventsMap = prog.Collection.Maps["events"]
+	}
+	if eventsMap == nil {
+		return nil, fmt.Errorf("map 'events' not found")
+	}
+	return perf.NewReader(eventsMap, 4096)
+}
+
+func littleEndianIPv4(value uint32) netip.Addr {
+	var raw [4]byte
+	binary.LittleEndian.PutUint32(raw[:], value)
+	return netip.AddrFrom4(raw)
+}
+
+func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
+	maxEvents, err := NormalizeMaxEvents(cfg.MaxEventsPerCollector)
+	if err != nil {
+		return nil, err
+	}
+
 	// Find spec
 	var spec *ebpf.ProgramSpec
-	for _, s := range ebpf.NativePrograms {
+	for _, s := range ebpf.NativePrograms() {
 		if s.Name == "tcpretrans" {
 			spec = &s
 			break
@@ -82,35 +113,36 @@ func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConf
 		return nil, fmt.Errorf("program spec not found")
 	}
 
-	// Load program
-	// Note: In a real long-running agent, loaded programs might be cached/persistent.
-	// Here we load/unload per collection for simplicity.
+	// Load the program for this collection and release it on return.
 	prog, err := c.loader.TryLoad(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = prog.Close() }()
 
-	// Open perf buffer
-	eventsMap := prog.Collection.Maps["events"]
-	if eventsMap == nil {
-		return nil, fmt.Errorf("map 'events' not found")
-	}
-
-	rd, err := perf.NewReader(eventsMap, 4096)
+	rd, err := c.newReader(prog)
 	if err != nil {
 		return nil, fmt.Errorf("creating perf reader: %w", err)
 	}
-	defer func() { _ = rd.Close() }()
+	var closeOnce sync.Once
+	closeReader := func() { closeOnce.Do(func() { _ = rd.Close() }) }
 
 	// Collect events
-	var events []model.Event
+	var events []report.Event
+	capped := false
 	start := time.Now()
 
-	// Read Loop
+	readCtx, stopReader := context.WithCancel(ctx)
+	readerDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		_ = rd.Close() // Break the read loop
+		defer close(readerDone)
+		<-readCtx.Done()
+		closeReader()
+	}()
+	defer func() {
+		stopReader()
+		closeReader()
+		<-readerDone
 	}()
 
 	for {
@@ -122,53 +154,43 @@ func (c *NativeTcpretransCollector) Collect(ctx context.Context, cfg CollectConf
 			continue
 		}
 
-		// Parse event
-		if len(record.RawSample) < tcpretransEventMinSize {
+		if len(record.RawSample) < binary.Size(generated.TcpretransEvent{}) {
 			continue
 		}
-
-		// Manual binary parsing — avoids reflection-heavy binary.Read and
-		// per-event bytes.NewReader allocation.
-		d := record.RawSample
-		pid := binary.LittleEndian.Uint32(d[0:4])
-		// saddr and daddr are IPv4 addresses in network byte order: the
-		// bytes are the octets.
-		saddr := netip.AddrFrom4([4]byte(d[4:8]))
-		daddr := netip.AddrFrom4([4]byte(d[8:12]))
-		lport := binary.LittleEndian.Uint16(d[12:14])
-		dport := binary.LittleEndian.Uint16(d[14:16])
-		state := binary.LittleEndian.Uint32(d[16:20])
-
-		// Comm field starts at offset 24 (after type(1) + pad(3))
-		var comm string
-		if len(d) >= 40 {
-			comm = string(bytes.TrimRight(d[24:40], "\x00"))
+		var event generated.TcpretransEvent
+		if err := binary.Read(bytes.NewReader(record.RawSample), binary.LittleEndian, &event); err != nil {
+			continue
 		}
-
-		evt := model.Event{
+		commBytes := make([]byte, len(event.Comm))
+		for i, char := range event.Comm {
+			commBytes[i] = byte(char) // #nosec G115 -- Preserve the raw bits of a C signed char, including negative values.
+		}
+		evt := report.Event{
 			Time: time.Now().Format("15:04:05"),
-			Comm: comm,
-			PID:  int(pid),
-			Details: map[string]interface{}{
-				"laddr": saddr.String(),
-				"daddr": daddr.String(),
-				"lport": lport,
-				"dport": dport,
-				"state": state,
+			Comm: string(bytes.TrimRight(commBytes, "\x00")),
+			PID:  int(event.Pid),
+			Details: map[string]any{
+				"laddr": littleEndianIPv4(event.Saddr).String(),
+				"daddr": littleEndianIPv4(event.Daddr).String(),
+				"lport": event.Lport,
+				"dport": event.Dport,
+				"state": event.State,
 			},
 		}
 		events = append(events, evt)
 
-		if len(events) >= cfg.MaxEventsPerCollector {
+		if len(events) >= maxEvents {
+			capped = true
 			break
 		}
 	}
 
-	return &model.Result{
+	return &report.Result{
 		Collector: "tcpretrans",
 		Category:  "network",
 		Tier:      3,
 		Events:    events,
+		Truncated: capped,
 		StartTime: start,
 		EndTime:   time.Now(),
 	}, nil

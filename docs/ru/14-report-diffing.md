@@ -15,8 +15,11 @@
 - **Regression**: delta > 5%
 
 ```bash
-melisa diff baseline.json current.json --json
+melisa diff baseline.json current.json --json    # structured JSON на stdout
+melisa diff baseline.json current.json -o diff.json  # JSON-файл
 ```
+
+`LoadReport` восстанавливает конкретные типы payload, поэтому CPU percentages, load average, context switches и memory major faults сравниваются корректно, а не теряются в generic JSON map. Изменения сортируются по category/metric, повторные сравнения одинаковых входов byte-identical. Несовпадения hostname, profile и schema version записываются в `warnings` в JSON и выводятся строками `WARNING:` в тексте.
 
 ---
 

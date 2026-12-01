@@ -14,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snmp161/melisa/internal/model"
+	"github.com/snmp161/melisa/internal/procfs"
+	"github.com/snmp161/melisa/internal/report"
 )
 
 // partitionRe matches partition suffixes: sda1, nvme0n1p1, etc.
@@ -30,8 +31,8 @@ func NewDiskCollector(procRoot, sysRoot string) *DiskCollector {
 	return &DiskCollector{procRoot: procRoot, sysRoot: sysRoot}
 }
 
-func (c *DiskCollector) Name() string     { return "disk_stats" }
-func (c *DiskCollector) Category() string { return "disk" }
+func (*DiskCollector) Name() string              { return string(report.CollectorDiskStats) }
+func (*DiskCollector) Category() report.Category { return report.CategoryDisk }
 func (c *DiskCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
@@ -49,15 +50,18 @@ type diskStatsRaw struct {
 	name         string
 	readOps      uint64
 	readSectors  uint64
+	readTimeMs   uint32
 	writeOps     uint64
 	writeSectors uint64
+	writeTimeMs  uint32
 	ioInProg     uint32
 	ioTimeMs     uint32
 	wIOTimeMs    uint32
 }
 
-func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
 	start := time.Now()
+	var resultErrors sourceErrors
 
 	// Two-point sampling
 	sample1, err := c.readDiskStats()
@@ -81,7 +85,7 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 	}
 
 	// Compute deltas
-	data := &model.DiskData{}
+	data := &report.DiskData{SampleIntervalMs: interval.Milliseconds()}
 	for name, s2 := range sample2 {
 		s1, ok := sample1[name]
 		if !ok {
@@ -93,19 +97,16 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 			continue
 		}
 
-		// Compute average I/O latency (Brendan Gregg, SP ch.9)
-		totalOps := dev.ReadOps + dev.WriteOps
-		if totalOps > 0 {
-			dev.AvgLatencyMs = float64(dev.WeightedIOMs) / float64(totalOps)
-		}
+		dev.AvgLatencyMs = diskLatency(s1, s2)
 
 		// Enrich with sysfs data
 		basePath := filepath.Join(c.sysRoot, "block", name)
 		if _, err := os.Stat(basePath); err == nil {
 			dev.Scheduler = c.readScheduler(basePath)
 			dev.QueueDepth = c.readQueueDepth(basePath)
-			dev.Rotational = c.readFile(filepath.Join(basePath, "queue", "rotational")) == "1"
-			readAhead := c.readFile(filepath.Join(basePath, "queue", "read_ahead_kb"))
+			rotational, _ := procfs.ReadFile(filepath.Join(basePath, "queue", "rotational"))
+			dev.Rotational = rotational == "1"
+			readAhead, _ := procfs.ReadFile(filepath.Join(basePath, "queue", "read_ahead_kb"))
 			dev.ReadAheadKB, _ = strconv.Atoi(readAhead)
 		}
 
@@ -116,46 +117,17 @@ func (c *DiskCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.
 	}
 
 	// I/O PSI pressure
-	c.parseIOPSI(data)
+	resultErrors.add(c.parseIOPSI(data))
 
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
 		StartTime: start,
 		EndTime:   time.Now(),
 		Data:      data,
+		Errors:    resultErrors,
 	}, nil
-}
-
-func (c *DiskCollector) parseIOPSI(data *model.DiskData) {
-	f, err := os.Open(filepath.Join(c.procRoot, "pressure", "io"))
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := scanner.Text()
-		fields := strings.Fields(line)
-		if len(fields) < 3 || fields[0] != "some" {
-			continue
-		}
-		for _, field := range fields[1:] {
-			parts := strings.SplitN(field, "=", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			val, _ := strconv.ParseFloat(parts[1], 64)
-			switch parts[0] {
-			case "avg10":
-				data.PSISome10 = val
-			case "avg60":
-				data.PSISome60 = val
-			}
-		}
-	}
 }
 
 // readDiskStats returns the counters of whole disks from /proc/diskstats.
@@ -199,6 +171,9 @@ func (c *DiskCollector) readDiskStats() (map[string]diskStatsRaw, error) {
 // /proc/diskstats line with at least 14 fields. Values that do not fit the
 // kernel's field width are rejected instead of being truncated.
 func parseDiskStatsFields(fields []string) (diskStatsRaw, error) {
+	if len(fields) < 14 {
+		return diskStatsRaw{}, fmt.Errorf("diskstats has %d fields, want at least 14", len(fields))
+	}
 	s := diskStatsRaw{name: fields[2]}
 	for _, f := range []struct {
 		idx int
@@ -213,7 +188,7 @@ func parseDiskStatsFields(fields []string) (diskStatsRaw, error) {
 	for _, f := range []struct {
 		idx int
 		dst *uint32
-	}{{11, &s.ioInProg}, {12, &s.ioTimeMs}, {13, &s.wIOTimeMs}} {
+	}{{6, &s.readTimeMs}, {10, &s.writeTimeMs}, {11, &s.ioInProg}, {12, &s.ioTimeMs}, {13, &s.wIOTimeMs}} {
 		v, err := strconv.ParseUint(fields[f.idx], 10, 32)
 		if err != nil {
 			return diskStatsRaw{}, err
@@ -223,20 +198,35 @@ func parseDiskStatsFields(fields []string) (diskStatsRaw, error) {
 	return s, nil
 }
 
+// diskLatency computes iostat-compatible await from operation tick deltas.
+// The 32-bit tick counters wrap naturally; discard and flush time is excluded.
+func diskLatency(s1, s2 diskStatsRaw) float64 {
+	if s2.readOps < s1.readOps || s2.writeOps < s1.writeOps {
+		return 0
+	}
+	totalOps := (s2.readOps - s1.readOps) + (s2.writeOps - s1.writeOps)
+	if totalOps == 0 {
+		return 0
+	}
+	readTicks := uint64(s2.readTimeMs - s1.readTimeMs)
+	writeTicks := uint64(s2.writeTimeMs - s1.writeTimeMs)
+	return float64(readTicks+writeTicks) / float64(totalOps)
+}
+
 // diskDelta computes per-interval metrics for one device from two samples.
 // It returns false when a cumulative counter decreased or the increase does
 // not fit the report: the kernel resets the counters on device reattachment
 // or reinitialization, and such samples are not comparable.
-func diskDelta(name string, s1, s2 diskStatsRaw) (model.DiskDevice, bool) {
+func diskDelta(name string, s1, s2 diskStatsRaw) (report.DiskDevice, bool) {
 	readOps, okReadOps := counterDelta(s1.readOps, s2.readOps)
 	writeOps, okWriteOps := counterDelta(s1.writeOps, s2.writeOps)
 	readSectors, okReadSectors := counterDelta(s1.readSectors, s2.readSectors)
 	writeSectors, okWriteSectors := counterDelta(s1.writeSectors, s2.writeSectors)
 	if !okReadOps || !okWriteOps || !okReadSectors || !okWriteSectors ||
 		readSectors > math.MaxInt64/sectorSize || writeSectors > math.MaxInt64/sectorSize {
-		return model.DiskDevice{}, false
+		return report.DiskDevice{}, false
 	}
-	return model.DiskDevice{
+	return report.DiskDevice{
 		Name:         name,
 		ReadOps:      readOps,
 		WriteOps:     writeOps,
@@ -264,7 +254,7 @@ func counterDelta(prev, cur uint64) (int64, bool) {
 }
 
 func (c *DiskCollector) readScheduler(basePath string) string {
-	data := c.readFile(filepath.Join(basePath, "queue", "scheduler"))
+	data, _ := procfs.ReadFile(filepath.Join(basePath, "queue", "scheduler"))
 	// Format: "[mq-deadline] kyber bfq none" — active in brackets
 	if idx := strings.Index(data, "["); idx >= 0 {
 		end := strings.Index(data[idx:], "]")
@@ -276,16 +266,9 @@ func (c *DiskCollector) readScheduler(basePath string) string {
 }
 
 func (c *DiskCollector) readQueueDepth(basePath string) int {
-	v, _ := strconv.Atoi(c.readFile(filepath.Join(basePath, "queue", "nr_requests")))
+	value, _ := procfs.ReadFile(filepath.Join(basePath, "queue", "nr_requests"))
+	v, _ := strconv.Atoi(value)
 	return v
-}
-
-func (c *DiskCollector) readFile(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(data))
 }
 
 // isVirtualOrPartition returns true for devices that should be excluded:

@@ -6,347 +6,123 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mark3labs/mcp-go/mcp"
-	"github.com/snmp161/melisa/internal/model"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/snmp161/melisa/internal/collector"
+
+	"github.com/snmp161/melisa/internal/orchestrator"
+	"github.com/snmp161/melisa/internal/report"
 )
 
-// --- getArgs / stringArg helpers ---
-
-func TestGetArgs_NilArguments(t *testing.T) {
-	req := mcp.CallToolRequest{}
-	args := getArgs(req)
-	if args == nil {
-		t.Fatal("getArgs returned nil, expected empty map")
+func TestCollectMetricsRejectsInvalidCollectionArguments(t *testing.T) {
+	tests := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{name: "unknown profile", args: map[string]any{"profile": "bogus"}, want: "quick, standard, deep"},
+		{name: "unknown focus", args: map[string]any{"focus": "bogus"}, want: "unknown focus area"},
+		{name: "zero duration", args: map[string]any{"duration": "0s"}, want: "duration must be positive"},
+		{name: "negative duration", args: map[string]any{"duration": "-1s"}, want: "duration must be positive"},
+		{name: "malformed duration", args: map[string]any{"duration": "bogus"}, want: "invalid duration"},
+		{name: "profile type", args: map[string]any{"profile": 1.0}, want: "profile must be a string"},
+		{name: "zero pid", args: map[string]any{"pid": 0.0}, want: "pid must be a positive integer"},
+		{name: "negative pid", args: map[string]any{"pid": -1.0}, want: "pid must be a positive integer"},
+		{name: "fractional pid", args: map[string]any{"pid": 1.5}, want: "pid must be a positive integer"},
+		{name: "pid type", args: map[string]any{"pid": "123"}, want: "pid must be a number"},
+		{name: "detail", args: map[string]any{"detail": "everything"}, want: "detail must be one of"},
+		{name: "zero event limit", args: map[string]any{"max_events": 0.0}, want: "max_events must be a positive integer"},
+		{name: "event limit too large", args: map[string]any{"max_events": 10001.0}, want: "max_events must be a positive integer"},
 	}
-	if len(args) != 0 {
-		t.Fatalf("expected empty map, got %v", args)
-	}
-}
-
-func TestGetArgs_ValidMap(t *testing.T) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: map[string]interface{}{
-				"key": "value",
-			},
-		},
-	}
-	args := getArgs(req)
-	if v, ok := args["key"]; !ok || v != "value" {
-		t.Fatalf("expected key=value, got %v", args)
-	}
-}
-
-func TestGetArgs_WrongType(t *testing.T) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: "not a map",
-		},
-	}
-	args := getArgs(req)
-	if len(args) != 0 {
-		t.Fatalf("expected empty map for wrong type, got %v", args)
-	}
-}
-
-func TestStringArg_Present(t *testing.T) {
-	args := map[string]interface{}{"name": "hello"}
-	if got := stringArg(args, "name", "default"); got != "hello" {
-		t.Fatalf("expected 'hello', got %q", got)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := mcpgo.CallToolRequest{}
+			request.Params.Arguments = tt.args
+			result, err := handleCollectMetrics(context.Background(), request, "test")
+			if err != nil {
+				t.Fatalf("handleCollectMetrics: %v", err)
+			}
+			if result == nil || !result.IsError {
+				t.Fatalf("result = %+v, want tool error", result)
+			}
+			content, ok := result.Content[0].(mcpgo.TextContent)
+			if !ok || !strings.Contains(content.Text, tt.want) {
+				t.Fatalf("content = %+v, want substring %q", result.Content, tt.want)
+			}
+		})
 	}
 }
 
-func TestStringArg_Missing(t *testing.T) {
-	args := map[string]interface{}{}
-	if got := stringArg(args, "name", "default"); got != "default" {
-		t.Fatalf("expected 'default', got %q", got)
-	}
+type fakeMCPCollector struct {
+	name           string
+	category       report.Category
+	data           any
+	calls          int
+	receivedConfig collector.CollectConfig
 }
 
-func TestStringArg_NilValue(t *testing.T) {
-	args := map[string]interface{}{"name": nil}
-	if got := stringArg(args, "name", "default"); got != "default" {
-		t.Fatalf("expected 'default' for nil value, got %q", got)
+func (c *fakeMCPCollector) Name() string {
+	if c.name != "" {
+		return c.name
 	}
+	return "cpu_utilization"
+}
+func (c *fakeMCPCollector) Category() report.Category {
+	if c.category != "" {
+		return c.category
+	}
+	return "cpu"
+}
+func (*fakeMCPCollector) Available() collector.Availability {
+	return collector.Availability{Tier: 1}
+}
+func (c *fakeMCPCollector) Collect(_ context.Context, cfg collector.CollectConfig) (*report.Result, error) {
+	c.calls++
+	c.receivedConfig = cfg
+	data := c.data
+	if data == nil {
+		data = &report.CPUData{}
+	}
+	return &report.Result{Collector: c.Name(), Category: c.Category(), Tier: 1, Data: data}, nil
 }
 
-func TestStringArg_EmptyString(t *testing.T) {
-	args := map[string]interface{}{"name": ""}
-	if got := stringArg(args, "name", "default"); got != "default" {
-		t.Fatalf("expected 'default' for empty string, got %q", got)
+func TestCollectMetricsWithInjectedCollectors(t *testing.T) {
+	fake := &fakeMCPCollector{}
+	collect := func(ctx context.Context, opts orchestrator.Options) (*report.Report, error) {
+		opts.Collectors = []collector.Collector{fake}
+		return orchestrator.Collect(ctx, opts)
 	}
-}
-
-func TestStringArg_WrongType(t *testing.T) {
-	args := map[string]interface{}{"name": 42}
-	if got := stringArg(args, "name", "default"); got != "default" {
-		t.Fatalf("expected 'default' for wrong type, got %q", got)
+	request := mcpgo.CallToolRequest{}
+	request.Params.Arguments = map[string]any{
+		"profile":  "quick",
+		"focus":    "network,disk",
+		"duration": "2s",
+		"detail":   "full",
 	}
-}
-
-// --- newTextResult / errResult ---
-
-func TestNewTextResult(t *testing.T) {
-	result := newTextResult("hello world")
+	result, err := handleCollectMetricsWith(context.Background(), request, "test", collect)
+	if err != nil {
+		t.Fatalf("handleCollectMetricsWith: %v", err)
+	}
 	if result.IsError {
-		t.Fatal("newTextResult should not set IsError")
+		t.Fatalf("unexpected tool error: %+v", result.Content)
 	}
-	if len(result.Content) != 1 {
-		t.Fatalf("expected 1 content item, got %d", len(result.Content))
-	}
-	tc, ok := result.Content[0].(mcp.TextContent)
+	content, ok := result.Content[0].(mcpgo.TextContent)
 	if !ok {
-		t.Fatal("expected TextContent")
+		t.Fatalf("unexpected content type: %T", result.Content[0])
 	}
-	if tc.Text != "hello world" {
-		t.Fatalf("expected 'hello world', got %q", tc.Text)
+	var reportData report.Report
+	if err := json.Unmarshal([]byte(content.Text), &reportData); err != nil {
+		t.Fatalf("unmarshal report: %v", err)
 	}
-}
-
-func TestErrResult(t *testing.T) {
-	result := errResult("something failed")
-	if !result.IsError {
-		t.Fatal("errResult should set IsError=true")
+	if reportData.Metadata.Duration != "2s" {
+		t.Errorf("metadata duration = %q", reportData.Metadata.Duration)
 	}
-	if len(result.Content) != 1 {
-		t.Fatalf("expected 1 content item, got %d", len(result.Content))
+	if len(reportData.Metadata.FocusAreas) != 2 || reportData.Metadata.FocusAreas[0] != "network" || reportData.Metadata.FocusAreas[1] != "disk" {
+		t.Errorf("focus areas = %v", reportData.Metadata.FocusAreas)
 	}
-	tc, ok := result.Content[0].(mcp.TextContent)
-	if !ok {
-		t.Fatal("expected TextContent")
+	if reportData.AIContext == nil {
+		t.Fatal("AI prompt was not attached")
 	}
-	if tc.Text != "something failed" {
-		t.Fatalf("expected 'something failed', got %q", tc.Text)
-	}
-}
-
-// --- handleExplainAnomaly ---
-
-func TestHandleExplainAnomaly_ValidID(t *testing.T) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: map[string]interface{}{
-				"anomaly_id": "cpu_saturation",
-			},
-		},
-	}
-	res, err := handleExplainAnomaly(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.IsError {
-		t.Fatal("expected success, got IsError")
-	}
-	tc, ok := res.Content[0].(mcp.TextContent)
-	if !ok {
-		t.Fatal("expected TextContent")
-	}
-	if !strings.Contains(tc.Text, "CPU Saturation") {
-		t.Errorf("expected 'CPU Saturation' in output, got: %s", tc.Text)
-	}
-}
-
-func TestHandleExplainAnomaly_AllKnownIDs(t *testing.T) {
-	for id := range anomalyExplanations {
-		req := mcp.CallToolRequest{
-			Params: mcp.CallToolParams{
-				Arguments: map[string]interface{}{
-					"anomaly_id": id,
-				},
-			},
-		}
-		res, err := handleExplainAnomaly(context.Background(), req)
-		if err != nil {
-			t.Fatalf("anomaly %q: unexpected error: %v", id, err)
-		}
-		if res.IsError {
-			t.Fatalf("anomaly %q: expected success, got IsError", id)
-		}
-		tc, ok := res.Content[0].(mcp.TextContent)
-		if !ok {
-			t.Fatalf("anomaly %q: expected TextContent", id)
-		}
-		if tc.Text == "" {
-			t.Fatalf("anomaly %q: empty explanation", id)
-		}
-	}
-}
-
-func TestHandleExplainAnomaly_MissingArgument(t *testing.T) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: map[string]interface{}{},
-		},
-	}
-	res, err := handleExplainAnomaly(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected Go error: %v", err)
-	}
-	if !res.IsError {
-		t.Fatal("expected IsError for missing anomaly_id")
-	}
-	tc := res.Content[0].(mcp.TextContent)
-	if !strings.Contains(tc.Text, "anomaly_id is required") {
-		t.Errorf("expected 'anomaly_id is required', got: %s", tc.Text)
-	}
-}
-
-func TestHandleExplainAnomaly_NilArguments(t *testing.T) {
-	req := mcp.CallToolRequest{}
-	res, err := handleExplainAnomaly(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected Go error (should not panic): %v", err)
-	}
-	if !res.IsError {
-		t.Fatal("expected IsError for nil arguments")
-	}
-}
-
-func TestHandleExplainAnomaly_UnknownID(t *testing.T) {
-	req := mcp.CallToolRequest{
-		Params: mcp.CallToolParams{
-			Arguments: map[string]interface{}{
-				"anomaly_id": "unknown_anomaly_xyz",
-			},
-		},
-	}
-	res, err := handleExplainAnomaly(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.IsError {
-		t.Fatal("unknown ID should not be an error, just a fallback message")
-	}
-	tc := res.Content[0].(mcp.TextContent)
-	if !strings.Contains(tc.Text, "No specific explanation") {
-		t.Errorf("expected fallback message, got: %s", tc.Text)
-	}
-	if !strings.Contains(tc.Text, "unknown_anomaly_xyz") {
-		t.Errorf("expected anomaly ID in fallback message, got: %s", tc.Text)
-	}
-}
-
-// --- anomalyExplanations coverage ---
-
-func TestAnomalyExplanations_NotEmpty(t *testing.T) {
-	if len(anomalyExplanations) == 0 {
-		t.Fatal("anomalyExplanations should not be empty")
-	}
-	for id, desc := range anomalyExplanations {
-		if desc == "" {
-			t.Errorf("anomaly %q has empty description", id)
-		}
-		if !strings.Contains(desc, "**") {
-			t.Errorf("anomaly %q should have markdown bold header", id)
-		}
-		if !strings.Contains(desc, "Recommendations:") && !strings.Contains(desc, "Recommendation") {
-			t.Errorf("anomaly %q should include recommendations", id)
-		}
-	}
-}
-
-// --- handleListAnomalies ---
-
-func TestHandleListAnomalies(t *testing.T) {
-	req := mcp.CallToolRequest{}
-	res, err := handleListAnomalies(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if res.IsError {
-		t.Fatal("expected success, got IsError")
-	}
-	tc, ok := res.Content[0].(mcp.TextContent)
-	if !ok {
-		t.Fatal("expected TextContent")
-	}
-
-	// Verify it's valid JSON array
-	var entries []struct {
-		ID       string `json:"id"`
-		Category string `json:"category"`
-		Brief    string `json:"brief"`
-	}
-	if err := json.Unmarshal([]byte(tc.Text), &entries); err != nil {
-		t.Fatalf("response is not valid JSON: %v\ntext: %s", err, tc.Text)
-	}
-
-	// Should have same count as anomalyExplanations
-	if len(entries) != len(anomalyExplanations) {
-		t.Errorf("expected %d entries, got %d", len(anomalyExplanations), len(entries))
-	}
-
-	// Verify all entries have non-empty fields
-	for _, e := range entries {
-		if e.ID == "" {
-			t.Error("entry has empty ID")
-		}
-		if e.Category == "" {
-			t.Errorf("entry %q has empty category", e.ID)
-		}
-		if e.Brief == "" {
-			t.Errorf("entry %q has empty brief", e.ID)
-		}
-		// Brief should NOT contain markdown ** markers
-		if strings.Contains(e.Brief, "**") {
-			t.Errorf("entry %q brief still has markdown: %s", e.ID, e.Brief)
-		}
-	}
-
-	// Verify sorted by category
-	for i := 1; i < len(entries); i++ {
-		if entries[i].Category < entries[i-1].Category {
-			t.Errorf("entries not sorted by category: %s < %s", entries[i].Category, entries[i-1].Category)
-		}
-	}
-}
-
-// --- Anomaly explanations cover all thresholds ---
-
-func TestAnomalyExplanations_CoversAllThresholds(t *testing.T) {
-	thresholds := model.DefaultThresholds()
-	for _, th := range thresholds {
-		if _, ok := anomalyExplanations[th.Metric]; !ok {
-			t.Errorf("threshold metric %q has no explanation in anomalyExplanations", th.Metric)
-		}
-	}
-}
-
-func TestAnomalyExplanations_ExactCatalog(t *testing.T) {
-	expected := make(map[string]struct{}, len(model.DefaultThresholds())+3)
-	for _, th := range model.DefaultThresholds() {
-		expected[th.Metric] = struct{}{}
-	}
-	for _, id := range []string{"cpu_saturation", "memory_saturation", "disk_latency"} {
-		if _, active := expected[id]; active {
-			t.Fatalf("legacy ID %q collides with an active threshold", id)
-		}
-		expected[id] = struct{}{}
-	}
-
-	if len(anomalyExplanations) != len(expected) {
-		t.Errorf("explanation count = %d, want %d", len(anomalyExplanations), len(expected))
-	}
-	for id := range expected {
-		if _, ok := anomalyExplanations[id]; !ok {
-			t.Errorf("expected explanation ID %q is missing", id)
-		}
-	}
-	for id := range anomalyExplanations {
-		if _, ok := expected[id]; !ok {
-			t.Errorf("unexpected explanation ID %q", id)
-		}
-	}
-}
-
-// --- Server creation ---
-
-func TestNewServer(t *testing.T) {
-	srv := NewServer("1.0.0-test")
-	if srv == nil {
-		t.Fatal("NewServer returned nil")
-	}
-	if srv.mcpServer == nil {
-		t.Fatal("mcpServer is nil")
+	if !fake.receivedConfig.Quiet || fake.receivedConfig.Duration.String() != "2s" {
+		t.Errorf("collector config = %+v", fake.receivedConfig)
 	}
 }

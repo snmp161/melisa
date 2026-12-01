@@ -6,13 +6,12 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"github.com/snmp161/melisa/internal/report"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/snmp161/melisa/internal/model"
 )
 
 // NetworkCollector gathers network metrics from procfs (Tier 1).
@@ -22,40 +21,32 @@ type NetworkCollector struct {
 	cmdRun   CommandRunner
 }
 
-func NewNetworkCollector(procRoot string) *NetworkCollector {
-	return &NetworkCollector{procRoot: procRoot, sysRoot: "/sys", cmdRun: &ExecCommandRunner{}}
-}
-
-// NewNetworkCollectorWithRunner creates a NetworkCollector with a custom CommandRunner for testing.
-func NewNetworkCollectorWithRunner(procRoot string, runner CommandRunner) *NetworkCollector {
-	return &NetworkCollector{procRoot: procRoot, sysRoot: "/sys", cmdRun: runner}
-}
-
-// NewNetworkCollectorFull creates a NetworkCollector with all parameters for testing.
-func NewNetworkCollectorFull(procRoot, sysRoot string, runner CommandRunner) *NetworkCollector {
+func NewNetworkCollector(procRoot, sysRoot string, runner CommandRunner) *NetworkCollector {
 	return &NetworkCollector{procRoot: procRoot, sysRoot: sysRoot, cmdRun: runner}
 }
 
-func (c *NetworkCollector) Name() string     { return "network_stats" }
-func (c *NetworkCollector) Category() string { return "network" }
+func (*NetworkCollector) Name() string              { return string(report.CollectorNetworkStats) }
+func (*NetworkCollector) Category() report.Category { return report.CategoryNetwork }
 func (c *NetworkCollector) Available() Availability {
 	return Availability{Tier: 1}
 }
 
-func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*model.Result, error) {
+func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*report.Result, error) {
 	start := time.Now()
-	data := &model.NetworkData{}
+	data := &report.NetworkData{}
+	var resultErrors sourceErrors
 
 	// Two-point sampling for rates: first sample before interval
 	ifaces1, err := c.parseNetDev()
 	if err != nil {
 		return nil, err
 	}
-	snmp1 := &model.NetworkData{}
+	snmp1 := &report.NetworkData{}
 	c.parseSNMP(snmp1)
 	irqSample1 := c.readNetRxSoftirqs()
-	softnet1 := c.parseSoftnetStat()
-	netstat1 := &model.NetworkData{}
+	softnet1, softnetErrors := c.parseSoftnetStat()
+	resultErrors = append(resultErrors, softnetErrors...)
+	netstat1 := &report.NetworkData{}
 	c.parseNetstat(netstat1)
 
 	interval := cfg.SampleInterval
@@ -77,75 +68,28 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	// /proc/net/snmp — TCP + UDP protocol stats (second sample for rate)
 	c.parseSNMP(data)
 
-	// Compute retransmit rate from delta
-	if snmp1.TCP != nil && data.TCP != nil {
-		retransDelta := data.TCP.RetransSegs - snmp1.TCP.RetransSegs
-		if retransDelta < 0 {
-			retransDelta = 0 // counter wrapped
-		}
-		data.TCP.RetransRate = float64(retransDelta) / interval.Seconds()
-	}
-
-	// Compute per-interface error rates from delta
-	if ifaces1 != nil {
-		ifaceMap := make(map[string]model.NetworkInterface, len(ifaces1))
-		for _, iface := range ifaces1 {
-			ifaceMap[iface.Name] = iface
-		}
-		for i, iface := range data.Interfaces {
-			if prev, ok := ifaceMap[iface.Name]; ok {
-				errDelta := (iface.RxErrors - prev.RxErrors) + (iface.TxErrors - prev.TxErrors) +
-					(iface.RxDropped - prev.RxDropped) + (iface.TxDropped - prev.TxDropped)
-				data.Interfaces[i].ErrorsPerSec = float64(errDelta) / interval.Seconds()
-			}
-		}
-	}
+	setNetworkBaselineRates(data, snmp1, ifaces1, interval)
 
 	// ss — connection state summary
 	c.parseSSConnections(ctx, data)
 
 	// Initialize sub-structs
-	data.Sysctls = &model.NetworkSysctls{}
-	data.TCPExt = &model.TCPExtendedStats{}
-	data.UDP = &model.UDPStats{}
-	data.Softnet = &model.SoftnetData{}
-	data.SocketMem = &model.SocketMemStats{}
+	data.Sysctls = &report.NetworkSysctls{}
+	data.TCPExt = &report.TCPExtendedStats{}
+	data.UDP = &report.UDPStats{}
+	data.Softnet = &report.SoftnetData{}
+	data.SocketMem = &report.SocketMemStats{}
 
-	// TCP/network sysctl tuning parameters
-	sc := data.Sysctls
-	sc.CongestionCtrl = readSysctlString(c.procRoot, "sys/net/ipv4/tcp_congestion_control")
-	sc.TCPRmem = readSysctlString(c.procRoot, "sys/net/ipv4/tcp_rmem")
-	sc.TCPWmem = readSysctlString(c.procRoot, "sys/net/ipv4/tcp_wmem")
-	sc.SomaxConn = readSysctlInt(c.procRoot, "sys/net/core/somaxconn")
-	sc.TCPMaxSynBacklog = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_max_syn_backlog")
-	sc.TCPTWReuse = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_tw_reuse")
-	sc.TCPMem = readSysctlString(c.procRoot, "sys/net/ipv4/tcp_mem")
-	sc.TCPMaxTwBuckets = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_max_tw_buckets")
-	sc.TCPKeepaliveTime = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_keepalive_time")
-	sc.TCPKeepaliveIntvl = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_keepalive_intvl")
-	sc.TCPKeepaliveProbes = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_keepalive_probes")
-	sc.NetdevBudget = readSysctlInt(c.procRoot, "sys/net/core/netdev_budget")
-	sc.NetdevBudgetUsecs = readSysctlInt(c.procRoot, "sys/net/core/netdev_budget_usecs")
-	sc.NetdevMaxBacklog = readSysctlInt(c.procRoot, "sys/net/core/netdev_max_backlog")
-	sc.RmemMax = readSysctlInt(c.procRoot, "sys/net/core/rmem_max")
-	sc.WmemMax = readSysctlInt(c.procRoot, "sys/net/core/wmem_max")
-	sc.IPLocalPortRange = readSysctlString(c.procRoot, "sys/net/ipv4/ip_local_port_range")
-	sc.TCPFinTimeout = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_fin_timeout")
-	sc.TCPSlowStartAfterIdle = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_slow_start_after_idle")
-	sc.TCPFastOpen = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_fastopen")
-	sc.TCPSyncookies = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_syncookies")
-	sc.TCPNotsentLowat = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_notsent_lowat")
-	sc.DefaultQdisc = readSysctlString(c.procRoot, "sys/net/core/default_qdisc")
-	sc.TCPMtuProbing = readSysctlInt(c.procRoot, "sys/net/ipv4/tcp_mtu_probing")
-	sc.ARPGcThresh1 = readSysctlInt(c.procRoot, "sys/net/ipv4/neigh/default/gc_thresh1")
-	sc.ARPGcThresh2 = readSysctlInt(c.procRoot, "sys/net/ipv4/neigh/default/gc_thresh2")
-	sc.ARPGcThresh3 = readSysctlInt(c.procRoot, "sys/net/ipv4/neigh/default/gc_thresh3")
+	c.readNetworkSysctls(data.Sysctls, &resultErrors)
 
 	// Conntrack table stats
-	data.Conntrack = c.parseConntrack()
+	conntrack, conntrackErrors := c.parseConntrack()
+	data.Conntrack = conntrack
+	resultErrors = append(resultErrors, conntrackErrors...)
 
 	// Softnet stats (per-CPU packet processing)
-	data.Softnet.Stats = c.parseSoftnetStat()
+	data.Softnet.Stats, softnetErrors = c.parseSoftnetStat()
+	resultErrors = append(resultErrors, softnetErrors...)
 
 	// IRQ distribution (two-point delta — reuse pre/post interval samples)
 	data.Softnet.IRQDistribution = c.computeIRQDistribution(irqSample1)
@@ -153,58 +97,7 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	// Extended TCP stats from /proc/net/netstat
 	c.parseNetstat(data)
 
-	// Compute rate fields from two-point deltas
-	secs := interval.Seconds()
-	ext := data.TCPExt
-	if secs > 0 {
-		// Softnet drop/squeeze rates
-		if softnet1 != nil && len(data.Softnet.Stats) == len(softnet1) {
-			var dropDelta, squeezeDelta int64
-			for i := range softnet1 {
-				dd := data.Softnet.Stats[i].Dropped - softnet1[i].Dropped
-				sd := data.Softnet.Stats[i].TimeSqueeze - softnet1[i].TimeSqueeze
-				if dd > 0 {
-					dropDelta += dd
-				}
-				if sd > 0 {
-					squeezeDelta += sd
-				}
-			}
-			data.Softnet.DropRate = float64(dropDelta) / secs
-			data.Softnet.SqueezeRate = float64(squeezeDelta) / secs
-		}
-		// TCP extended counter rates
-		if netstat1.TCPExt != nil {
-			n1 := netstat1.TCPExt
-			if n1.ListenOverflows > 0 || ext.ListenOverflows > 0 {
-				d := ext.ListenOverflows - n1.ListenOverflows
-				if d > 0 {
-					ext.ListenOverflowRate = float64(d) / secs
-				}
-			}
-			if n1.TCPAbortOnMemory > 0 || ext.TCPAbortOnMemory > 0 {
-				d := ext.TCPAbortOnMemory - n1.TCPAbortOnMemory
-				if d > 0 {
-					ext.TCPAbortMemRate = float64(d) / secs
-				}
-			}
-			if ext.TCPRcvQDrop > n1.TCPRcvQDrop {
-				ext.TCPRcvQDropRate = float64(ext.TCPRcvQDrop-n1.TCPRcvQDrop) / secs
-			}
-			if ext.TCPZeroWindowDrop > n1.TCPZeroWindowDrop {
-				ext.TCPZeroWindowDropRate = float64(ext.TCPZeroWindowDrop-n1.TCPZeroWindowDrop) / secs
-			}
-		}
-		// UDP rcvbuf error rate
-		if snmp1.UDP != nil && data.UDP != nil {
-			if snmp1.UDP.RcvbufErrors > 0 || data.UDP.RcvbufErrors > 0 {
-				d := data.UDP.RcvbufErrors - snmp1.UDP.RcvbufErrors
-				if d > 0 {
-					data.UDP.RcvbufErrRate = float64(d) / secs
-				}
-			}
-		}
-	}
+	setExtendedNetworkRates(data, snmp1, softnet1, netstat1, interval)
 
 	// Listen queue depths + ESTABLISHED Recv-Q saturation
 	c.parseListenQueues(ctx, data)
@@ -213,15 +106,16 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 	c.parseSockstat(data)
 
 	// NIC hardware details (driver, queues, ring buffer, RPS, bond)
-	c.enrichNICDetails(ctx, data)
+	c.enrichNICDetails(ctx, data, &resultErrors)
 
-	return &model.Result{
+	return &report.Result{
 		Collector: c.Name(),
 		Category:  c.Category(),
 		Tier:      1,
 		StartTime: start,
 		EndTime:   time.Now(),
 		Data:      data,
+		Errors:    resultErrors,
 	}, nil
 }
 
@@ -229,7 +123,7 @@ func (c *NetworkCollector) Collect(ctx context.Context, cfg CollectConfig) (*mod
 // error when the file cannot be read or lists no valid interface: every
 // network namespace has at least the loopback interface. Malformed lines
 // are skipped.
-func (c *NetworkCollector) parseNetDev() ([]model.NetworkInterface, error) {
+func (c *NetworkCollector) parseNetDev() ([]report.NetworkInterface, error) {
 	path := filepath.Join(c.procRoot, "net", "dev")
 	f, err := os.Open(path)
 	if err != nil {
@@ -237,7 +131,7 @@ func (c *NetworkCollector) parseNetDev() ([]model.NetworkInterface, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	var ifaces []model.NetworkInterface
+	var ifaces []report.NetworkInterface
 	scanner := bufio.NewScanner(f)
 	lineNum := 0
 
@@ -272,7 +166,7 @@ func (c *NetworkCollector) parseNetDev() ([]model.NetworkInterface, error) {
 			continue
 		}
 
-		ifaces = append(ifaces, model.NetworkInterface{
+		ifaces = append(ifaces, report.NetworkInterface{
 			Name:      name,
 			RxBytes:   v[0],
 			RxPackets: v[1],
@@ -294,20 +188,17 @@ func (c *NetworkCollector) parseNetDev() ([]model.NetworkInterface, error) {
 }
 
 // parseSNMP reads both TCP and UDP stats from /proc/net/snmp in a single pass.
-func (c *NetworkCollector) parseSNMP(data *model.NetworkData) {
-	f, err := os.Open(filepath.Join(c.procRoot, "net", "snmp"))
+func (c *NetworkCollector) parseSNMP(data *report.NetworkData) {
+	file, err := os.Open(filepath.Join(c.procRoot, "net", "snmp"))
 	if err != nil {
 		return
 	}
-	defer func() { _ = f.Close() }()
-
-	tcp := &model.TCPStats{}
-	scanner := bufio.NewScanner(f)
-
+	defer func() { _ = file.Close() }()
+	data.TCP = &report.TCPStats{}
 	var tcpHeaders, udpHeaders []string
+	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := scanner.Text()
-		fields := strings.Fields(line)
+		fields := strings.Fields(scanner.Text())
 		if len(fields) < 2 {
 			continue
 		}
@@ -316,64 +207,69 @@ func (c *NetworkCollector) parseSNMP(data *model.NetworkData) {
 			if tcpHeaders == nil {
 				tcpHeaders = fields[1:]
 			} else {
-				vals := fields[1:]
-				for i, header := range tcpHeaders {
-					if i >= len(vals) {
-						break
-					}
-					v, _ := strconv.Atoi(vals[i])
-					switch header {
-					case "CurrEstab":
-						tcp.CurrEstab = v
-					case "ActiveOpens":
-						tcp.ActiveOpens = v
-					case "PassiveOpens":
-						tcp.PassiveOpens = v
-					case "RetransSegs":
-						tcp.RetransSegs = v
-					case "InErrs":
-						tcp.InErrs = v
-					case "OutRsts":
-						tcp.OutRsts = v
-					}
-				}
+				applyTCPSNMPValues(data.TCP, tcpHeaders, fields[1:])
 			}
 		case "Udp:":
 			if udpHeaders == nil {
 				udpHeaders = fields[1:]
 			} else {
 				if data.UDP == nil {
-					data.UDP = &model.UDPStats{}
+					data.UDP = &report.UDPStats{}
 				}
-				vals := fields[1:]
-				for i, header := range udpHeaders {
-					if i >= len(vals) {
-						break
-					}
-					v, _ := strconv.ParseInt(vals[i], 10, 64)
-					switch header {
-					case "RcvbufErrors":
-						data.UDP.RcvbufErrors = v
-					case "SndbufErrors":
-						data.UDP.SndbufErrors = v
-					case "InErrors":
-						data.UDP.InErrors = v
-					}
-				}
+				applyUDPSNMPValues(data.UDP, udpHeaders, fields[1:])
 			}
 		}
 	}
-	data.TCP = tcp
 }
 
-func (c *NetworkCollector) parseSSConnections(ctx context.Context, data *model.NetworkData) {
+func applyTCPSNMPValues(tcp *report.TCPStats, headers, values []string) {
+	for i, header := range headers {
+		if i >= len(values) {
+			break
+		}
+		value, _ := strconv.Atoi(values[i])
+		switch header {
+		case "CurrEstab":
+			tcp.CurrEstab = value
+		case "ActiveOpens":
+			tcp.ActiveOpens = value
+		case "PassiveOpens":
+			tcp.PassiveOpens = value
+		case "RetransSegs":
+			tcp.RetransSegs = value
+		case "InErrs":
+			tcp.InErrs = value
+		case "OutRsts":
+			tcp.OutRsts = value
+		}
+	}
+}
+
+func applyUDPSNMPValues(udp *report.UDPStats, headers, values []string) {
+	for i, header := range headers {
+		if i >= len(values) {
+			break
+		}
+		value, _ := strconv.ParseInt(values[i], 10, 64)
+		switch header {
+		case "RcvbufErrors":
+			udp.RcvbufErrors = value
+		case "SndbufErrors":
+			udp.SndbufErrors = value
+		case "InErrors":
+			udp.InErrors = value
+		}
+	}
+}
+
+func (c *NetworkCollector) parseSSConnections(ctx context.Context, data *report.NetworkData) {
 	// `ss -s` for summary
 	out, err := c.cmdRun.Run(ctx, "ss", "-s")
 	if err != nil {
 		return
 	}
 
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		line = strings.TrimSpace(line)
 		// "TCP:   1234 (estab 56, closed 78, orphaned 0, timewait 90)"
 		if strings.HasPrefix(line, "TCP:") {
@@ -399,56 +295,28 @@ func (c *NetworkCollector) parseSSConnections(ctx context.Context, data *model.N
 }
 
 // parseConntrack reads conntrack table usage from procfs.
-func (c *NetworkCollector) parseConntrack() *model.ConntrackStats {
-	count := readSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_count")
-	max := readSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_max")
-	if max == 0 {
-		return nil // conntrack not loaded
+func (c *NetworkCollector) parseConntrack() (*report.ConntrackStats, sourceErrors) {
+	var resultErrors sourceErrors
+	var count, maxCount int64
+	setSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_count", &count, &resultErrors)
+	setSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_max", &maxCount, &resultErrors)
+	if maxCount == 0 {
+		return nil, resultErrors
 	}
-	return &model.ConntrackStats{
-		Count:        count,
-		Max:          max,
-		UsagePct:     float64(count) / float64(max) * 100,
-		Drops:        readSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_drop"),
-		InsertFailed: readSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_insert_failed"),
-		EarlyDrop:    readSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_early_drop"),
+	stats := &report.ConntrackStats{
+		Count:    count,
+		Max:      maxCount,
+		UsagePct: float64(count) / float64(maxCount) * 100,
 	}
-}
-
-// parseSoftnetStat reads /proc/net/softnet_stat — per-CPU packet processing counters.
-// Format: hex columns per line (one line per CPU): processed dropped time_squeeze ...
-func (c *NetworkCollector) parseSoftnetStat() []model.SoftnetStats {
-	f, err := os.Open(filepath.Join(c.procRoot, "net", "softnet_stat"))
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-
-	var stats []model.SoftnetStats
-	scanner := bufio.NewScanner(f)
-	cpu := 0
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 3 {
-			continue
-		}
-		processed, _ := strconv.ParseInt(fields[0], 16, 64)
-		dropped, _ := strconv.ParseInt(fields[1], 16, 64)
-		timeSqueeze, _ := strconv.ParseInt(fields[2], 16, 64)
-		stats = append(stats, model.SoftnetStats{
-			CPU:         cpu,
-			Processed:   processed,
-			Dropped:     dropped,
-			TimeSqueeze: timeSqueeze,
-		})
-		cpu++
-	}
-	return stats
+	setSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_drop", &stats.Drops, &resultErrors)
+	setSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_insert_failed", &stats.InsertFailed, &resultErrors)
+	setSysctlInt64(c.procRoot, "sys/net/netfilter/nf_conntrack_early_drop", &stats.EarlyDrop, &resultErrors)
+	return stats, resultErrors
 }
 
 // computeIRQDistribution computes per-CPU NET_RX softirq delta from pre/post interval samples.
 // The first sample is taken before the interval sleep in Collect(), the second after.
-func (c *NetworkCollector) computeIRQDistribution(sample1 []int64) []model.IRQDistribution {
+func (c *NetworkCollector) computeIRQDistribution(sample1 []int64) []report.IRQDistribution {
 	if sample1 == nil {
 		return nil
 	}
@@ -457,13 +325,13 @@ func (c *NetworkCollector) computeIRQDistribution(sample1 []int64) []model.IRQDi
 		return nil
 	}
 
-	var dist []model.IRQDistribution
+	var dist []report.IRQDistribution
 	for i := range sample1 {
 		delta := sample2[i] - sample1[i]
-		if delta < 0 {
-			delta = 0
+		if delta <= 0 {
+			continue
 		}
-		dist = append(dist, model.IRQDistribution{
+		dist = append(dist, report.IRQDistribution{
 			CPU:        i,
 			NetRxDelta: delta,
 		})
@@ -500,7 +368,7 @@ func (c *NetworkCollector) readNetRxSoftirqs() []int64 {
 }
 
 // parseNetstat reads /proc/net/netstat for TcpExt counters.
-func (c *NetworkCollector) parseNetstat(data *model.NetworkData) {
+func (c *NetworkCollector) parseNetstat(data *report.NetworkData) {
 	f, err := os.Open(filepath.Join(c.procRoot, "net", "netstat"))
 	if err != nil {
 		return
@@ -529,7 +397,7 @@ func (c *NetworkCollector) parseNetstat(data *model.NetworkData) {
 					}
 					v, _ := strconv.ParseInt(vals[i], 10, 64)
 					if data.TCPExt == nil {
-						data.TCPExt = &model.TCPExtendedStats{}
+						data.TCPExt = &report.TCPExtendedStats{}
 					}
 					ext := data.TCPExt
 					switch header {
@@ -560,7 +428,7 @@ func (c *NetworkCollector) parseNetstat(data *model.NetworkData) {
 }
 
 // enrichNICDetails adds hardware-level info to each interface.
-func (c *NetworkCollector) enrichNICDetails(ctx context.Context, data *model.NetworkData) {
+func (c *NetworkCollector) enrichNICDetails(ctx context.Context, data *report.NetworkData, resultErrors *sourceErrors) {
 	for i := range data.Interfaces {
 		iface := &data.Interfaces[i]
 		name := iface.Name
@@ -569,121 +437,13 @@ func (c *NetworkCollector) enrichNICDetails(ctx context.Context, data *model.Net
 		}
 
 		sysNetDir := filepath.Join(c.sysRoot, "class", "net", name)
-
-		// Speed from sysfs (e.g., "1000" for 1Gbps)
-		if speedBytes, err := os.ReadFile(filepath.Join(sysNetDir, "speed")); err == nil {
-			trimmed := strings.TrimSpace(string(speedBytes))
-			if trimmed != "" && trimmed != "-1" {
-				iface.Speed = trimmed + "Mbps"
-			}
-		}
-
-		// MTU from sysfs
-		if mtuBytes, err := os.ReadFile(filepath.Join(sysNetDir, "mtu")); err == nil {
-			iface.MTU, _ = strconv.Atoi(strings.TrimSpace(string(mtuBytes)))
-		}
-
-		// Queue count from sysfs
-		rxQueues := countDirs(filepath.Join(sysNetDir, "queues"), "rx-")
-		txQueues := countDirs(filepath.Join(sysNetDir, "queues"), "tx-")
-		iface.RxQueues = rxQueues
-		iface.TxQueues = txQueues
-
-		// RPS status
-		rpsFile := filepath.Join(sysNetDir, "queues", "rx-0", "rps_cpus")
-		if rpsCPUs, err := os.ReadFile(rpsFile); err == nil {
-			trimmed := strings.TrimSpace(string(rpsCPUs))
-			trimmed = strings.ReplaceAll(trimmed, ",", "")
-			trimmed = strings.TrimLeft(trimmed, "0")
-			iface.RPSEnabled = trimmed != "" && trimmed != "0"
-		}
-
-		// Bond slave detection
-		masterPath := filepath.Join(sysNetDir, "master")
-		if info, err := os.Stat(masterPath); err == nil && info.IsDir() {
-			iface.BondSlave = true
-		}
-
-		// ethtool -i (driver) — graceful fallback if not root
-		if out, err := c.cmdRun.Run(ctx, "ethtool", "-i", name); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				if strings.HasPrefix(line, "driver:") {
-					iface.Driver = strings.TrimSpace(strings.TrimPrefix(line, "driver:"))
-				}
-			}
-		}
-
-		// ethtool -g (ring buffer)
-		if out, err := c.cmdRun.Run(ctx, "ethtool", "-g", name); err == nil {
-			c.parseRingBuffer(string(out), iface)
-		}
-
-		// XPS status (tx queue 0)
-		xpsFile := filepath.Join(sysNetDir, "queues", "tx-0", "xps_cpus")
-		if xpsCPUs, err := os.ReadFile(xpsFile); err == nil {
-			trimmed := strings.TrimSpace(string(xpsCPUs))
-			trimmed = strings.ReplaceAll(trimmed, ",", "")
-			trimmed = strings.TrimLeft(trimmed, "0")
-			iface.XPSEnabled = trimmed != "" && trimmed != "0"
-		}
-
-		// ethtool -k (offload features)
-		if out, err := c.cmdRun.Run(ctx, "ethtool", "-k", name); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "tcp-segmentation-offload:") {
-					iface.TSOEnabled = strings.Contains(line, " on")
-				}
-				if strings.HasPrefix(line, "generic-receive-offload:") {
-					iface.GROEnabled = strings.Contains(line, " on")
-				}
-				if strings.HasPrefix(line, "generic-segmentation-offload:") {
-					iface.GSOEnabled = strings.Contains(line, " on")
-				}
-			}
-		}
-
-		// ethtool -c (interrupt coalescing)
-		if out, err := c.cmdRun.Run(ctx, "ethtool", "-c", name); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "rx-usecs:") {
-					parts := strings.Fields(line)
-					if len(parts) >= 2 {
-						iface.CoalesceRxUsecs, _ = strconv.Atoi(parts[1])
-					}
-				}
-				if strings.HasPrefix(line, "Adaptive RX:") {
-					iface.CoalesceAdaptRx = strings.Contains(line, " on")
-				}
-			}
-		}
-
-		// ethtool -S (NIC-specific stats: rx_discards, rx_buf_errors)
-		if out, err := c.cmdRun.Run(ctx, "ethtool", "-S", name); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if strings.Contains(line, "rx_discards:") || strings.Contains(line, "rx_total_ring_discards:") {
-					parts := strings.SplitN(line, ":", 2)
-					if len(parts) == 2 {
-						v, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-						iface.RxDiscards += v
-					}
-				}
-				if strings.Contains(line, "rx_buf_errors:") || strings.Contains(line, "rx_total_buf_errors:") {
-					parts := strings.SplitN(line, ":", 2)
-					if len(parts) == 2 {
-						v, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
-						iface.RxBufErrors += v
-					}
-				}
-			}
-		}
+		enrichNICSysfs(iface, sysNetDir)
+		c.enrichNICCommands(ctx, iface, resultErrors)
 	}
 }
 
 // parseRingBuffer extracts current/max RX ring buffer from ethtool -g output.
-func (c *NetworkCollector) parseRingBuffer(output string, iface *model.NetworkInterface) {
+func (*NetworkCollector) parseRingBuffer(output string, iface *report.NetworkInterface) {
 	lines := strings.Split(output, "\n")
 	inPreset := false
 	inCurrent := false
@@ -699,8 +459,8 @@ func (c *NetworkCollector) parseRingBuffer(output string, iface *model.NetworkIn
 			inPreset = false
 			continue
 		}
-		if strings.HasPrefix(line, "RX:") {
-			val, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "RX:")))
+		if after, ok := strings.CutPrefix(line, "RX:"); ok {
+			val, _ := strconv.Atoi(strings.TrimSpace(after))
 			if inPreset {
 				iface.RingRxMax = val
 			} else if inCurrent {
@@ -711,11 +471,11 @@ func (c *NetworkCollector) parseRingBuffer(output string, iface *model.NetworkIn
 }
 
 // parseListenQueues collects accept queue depths and ESTABLISHED recv-Q saturation.
-func (c *NetworkCollector) parseListenQueues(ctx context.Context, data *model.NetworkData) {
+func (c *NetworkCollector) parseListenQueues(ctx context.Context, data *report.NetworkData) {
 	// ss -tnl: LISTEN sockets with Recv-Q (current queue) and Send-Q (backlog)
 	out, err := c.cmdRun.Run(ctx, "ss", "-tnl")
 	if err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
+		for line := range strings.SplitSeq(string(out), "\n") {
 			fields := strings.Fields(line)
 			// State Recv-Q Send-Q Local-Address:Port Peer-Address:Port
 			if len(fields) < 5 || fields[0] != "LISTEN" {
@@ -726,7 +486,7 @@ func (c *NetworkCollector) parseListenQueues(ctx context.Context, data *model.Ne
 			if sendQ > 0 {
 				fillPct := float64(recvQ) / float64(sendQ) * 100
 				if fillPct >= 50 { // only report sockets with >= 50% fill
-					data.ListenSockets = append(data.ListenSockets, model.ListenSocket{
+					data.ListenSockets = append(data.ListenSockets, report.ListenSocket{
 						LocalAddr: fields[3],
 						RecvQ:     recvQ,
 						SendQ:     sendQ,
@@ -741,7 +501,7 @@ func (c *NetworkCollector) parseListenQueues(ctx context.Context, data *model.Ne
 	// Non-zero Recv-Q on ESTABLISHED = app not reading fast enough
 	out2, err := c.cmdRun.Run(ctx, "ss", "-tn", "state", "established")
 	if err == nil {
-		for _, line := range strings.Split(string(out2), "\n") {
+		for line := range strings.SplitSeq(string(out2), "\n") {
 			fields := strings.Fields(line)
 			// Recv-Q Send-Q Local-Address:Port Peer-Address:Port
 			if len(fields) < 4 {
@@ -756,7 +516,7 @@ func (c *NetworkCollector) parseListenQueues(ctx context.Context, data *model.Ne
 }
 
 // parseSockstat reads /proc/net/sockstat for socket memory and orphan counts.
-func (c *NetworkCollector) parseSockstat(data *model.NetworkData) {
+func (c *NetworkCollector) parseSockstat(data *report.NetworkData) {
 	f, err := os.Open(filepath.Join(c.procRoot, "net", "sockstat"))
 	if err != nil {
 		return
@@ -773,7 +533,7 @@ func (c *NetworkCollector) parseSockstat(data *model.NetworkData) {
 		// Format: "TCP: inuse 123 orphan 4 tw 567 alloc 890 mem 12"
 		if fields[0] == "TCP:" {
 			if data.SocketMem == nil {
-				data.SocketMem = &model.SocketMemStats{}
+				data.SocketMem = &report.SocketMemStats{}
 			}
 			for i := 1; i+1 < len(fields); i += 2 {
 				v, _ := strconv.Atoi(fields[i+1])
@@ -789,7 +549,7 @@ func (c *NetworkCollector) parseSockstat(data *model.NetworkData) {
 		}
 		if fields[0] == "UDP:" {
 			if data.SocketMem == nil {
-				data.SocketMem = &model.SocketMemStats{}
+				data.SocketMem = &report.SocketMemStats{}
 			}
 			for i := 1; i+1 < len(fields); i += 2 {
 				v, _ := strconv.Atoi(fields[i+1])

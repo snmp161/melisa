@@ -55,9 +55,9 @@ func (e *BCCExecutor) Run(ctx context.Context, toolName string, duration time.Du
 
 ### SecurityChecker
 
-1.  **Разрешённые пути**: Бинарники ищутся только в доверенных директориях (`/usr/share/bcc/tools`, `/usr/sbin`, `/usr/bin`).
-2.  **Верификация прав**: Файл должен принадлежать `root` (UID 0) и не быть доступным для записи всем (`world-writable`).
-3.  **Очистка окружения**: Удаляются переменные типа `LD_PRELOAD`, `LD_LIBRARY_PATH`, чтобы предотвратить подмену библиотек.
+1.  **Разрешённые пути**: Бинарники ищутся только в доверенных директориях (`/usr/share/bcc/tools`, `/usr/sbin`, `/usr/bin`, `/usr/local/bin`, `/usr/local/sbin`, `/usr/share/bcc/tools/old`). `/snap/bin` исключён из-за диспетчеризации через `argv[0]`.
+2.  **Верификация прав**: Файл должен принадлежать `root` (UID 0) и не быть group/world-writable. Такие же права проверяются у родительских каталогов, кроме sticky-каталогов наподобие `/tmp`.
+3.  **Очистка окружения**: Устанавливаются фиксированный PATH, пустой `HOME` и `PYTHONNOUSERSITE=1`. Переменные вызывающего процесса, включая `LD_PRELOAD` и `LD_LIBRARY_PATH`, не наследуются, кроме небольшого allow-list (`LANG`, `LC_ALL`, `TERM`, `TMPDIR`).
 
 ## Парсеры вывода
 

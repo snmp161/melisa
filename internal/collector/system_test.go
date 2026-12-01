@@ -5,7 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/snmp161/melisa/internal/procfs"
 )
+
+func newSystemCollectorWithRunner(procRoot, sysRoot string, runner CommandRunner) *SystemCollector {
+	collector := NewSystemCollector(procRoot, sysRoot)
+	collector.cmdRun = runner
+	return collector
+}
 
 // ---------- SystemCollector metadata ----------
 
@@ -53,7 +61,7 @@ func TestCollectFilesystems(t *testing.T) {
 		errors: map[string]error{},
 	}
 
-	c := NewSystemCollectorWithRunner("/proc", "/sys", mock)
+	c := newSystemCollectorWithRunner("/proc", "/sys", mock)
 	fss := c.collectFilesystems(context.Background())
 
 	if len(fss) != 3 {
@@ -109,7 +117,7 @@ func TestCollectFilesystemsCommandFailure(t *testing.T) {
 		},
 	}
 
-	c := NewSystemCollectorWithRunner("/proc", "/sys", mock)
+	c := newSystemCollectorWithRunner("/proc", "/sys", mock)
 	fss := c.collectFilesystems(context.Background())
 	if fss != nil {
 		t.Errorf("collectFilesystems on error: got %v, want nil", fss)
@@ -132,7 +140,7 @@ func TestCollectDmesg(t *testing.T) {
 		errors: map[string]error{},
 	}
 
-	c := NewSystemCollectorWithRunner("/proc", "/sys", mock)
+	c := newSystemCollectorWithRunner("/proc", "/sys", mock)
 	entries := c.collectDmesg(context.Background())
 
 	if len(entries) != 5 {
@@ -178,7 +186,7 @@ func TestCollectDmesgCommandFailure(t *testing.T) {
 		},
 	}
 
-	c := NewSystemCollectorWithRunner("/proc", "/sys", mock)
+	c := newSystemCollectorWithRunner("/proc", "/sys", mock)
 	entries := c.collectDmesg(context.Background())
 	if entries != nil {
 		t.Errorf("collectDmesg on error: got %v, want nil", entries)
@@ -188,7 +196,7 @@ func TestCollectDmesgCommandFailure(t *testing.T) {
 func TestCollectDmesgTruncation(t *testing.T) {
 	// Build more than 50 lines to test the truncation logic.
 	var lines string
-	for i := 0; i < 60; i++ {
+	for range 60 {
 		lines += "[Mon Jan 15 10:30:00 2024] some warning message\n"
 	}
 
@@ -199,7 +207,7 @@ func TestCollectDmesgTruncation(t *testing.T) {
 		errors: map[string]error{},
 	}
 
-	c := NewSystemCollectorWithRunner("/proc", "/sys", mock)
+	c := newSystemCollectorWithRunner("/proc", "/sys", mock)
 	entries := c.collectDmesg(context.Background())
 
 	if len(entries) > 50 {
@@ -221,7 +229,7 @@ func TestReadSysctlInt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := readSysctlInt(tmpDir, "sys/net/core/somaxconn")
+	got, _ := procfs.ReadSysctlInt(tmpDir, "sys/net/core/somaxconn")
 	if got != 4096 {
 		t.Errorf("readSysctlInt = %d, want 4096", got)
 	}
@@ -230,13 +238,13 @@ func TestReadSysctlInt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysctlDir, "zero"), []byte("0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got = readSysctlInt(tmpDir, "sys/net/core/zero")
+	got, _ = procfs.ReadSysctlInt(tmpDir, "sys/net/core/zero")
 	if got != 0 {
 		t.Errorf("readSysctlInt(zero) = %d, want 0", got)
 	}
 
 	// Nonexistent file should return 0.
-	got = readSysctlInt(tmpDir, "sys/net/core/nonexistent")
+	got, _ = procfs.ReadSysctlInt(tmpDir, "sys/net/core/nonexistent")
 	if got != 0 {
 		t.Errorf("readSysctlInt(nonexistent) = %d, want 0", got)
 	}
@@ -245,13 +253,13 @@ func TestReadSysctlInt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysctlDir, "bigval"), []byte("9223372036854775807\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got64 := readSysctlInt64(tmpDir, "sys/net/core/bigval")
+	got64, _ := procfs.ReadSysctlInt64(tmpDir, "sys/net/core/bigval")
 	if got64 != 9223372036854775807 {
 		t.Errorf("readSysctlInt64 = %d, want 9223372036854775807", got64)
 	}
 
 	// readSysctlInt64 nonexistent file.
-	got64 = readSysctlInt64(tmpDir, "sys/net/core/nonexistent")
+	got64, _ = procfs.ReadSysctlInt64(tmpDir, "sys/net/core/nonexistent")
 	if got64 != 0 {
 		t.Errorf("readSysctlInt64(nonexistent) = %d, want 0", got64)
 	}
@@ -271,7 +279,7 @@ func TestReadSysctlString(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := readSysctlString(tmpDir, "sys/net/ipv4/tcp_congestion_control")
+	got, _ := procfs.ReadSysctlString(tmpDir, "sys/net/ipv4/tcp_congestion_control")
 	if got != "bbr" {
 		t.Errorf("readSysctlString = %q, want %q", got, "bbr")
 	}
@@ -280,13 +288,13 @@ func TestReadSysctlString(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysctlDir, "tcp_rmem"), []byte("4096\t87380\t6291456\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got = readSysctlString(tmpDir, "sys/net/ipv4/tcp_rmem")
+	got, _ = procfs.ReadSysctlString(tmpDir, "sys/net/ipv4/tcp_rmem")
 	if got != "4096\t87380\t6291456" {
 		t.Errorf("readSysctlString(tcp_rmem) = %q, want %q", got, "4096\t87380\t6291456")
 	}
 
 	// Nonexistent file returns empty string.
-	got = readSysctlString(tmpDir, "sys/net/ipv4/nonexistent")
+	got, _ = procfs.ReadSysctlString(tmpDir, "sys/net/ipv4/nonexistent")
 	if got != "" {
 		t.Errorf("readSysctlString(nonexistent) = %q, want empty", got)
 	}
@@ -295,7 +303,7 @@ func TestReadSysctlString(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysctlDir, "empty"), []byte(""), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got = readSysctlString(tmpDir, "sys/net/ipv4/empty")
+	got, _ = procfs.ReadSysctlString(tmpDir, "sys/net/ipv4/empty")
 	if got != "" {
 		t.Errorf("readSysctlString(empty) = %q, want empty", got)
 	}

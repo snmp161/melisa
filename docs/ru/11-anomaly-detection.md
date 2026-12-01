@@ -2,7 +2,7 @@
 
 ## Обзор
 
-Движок обнаружения аномалий melisa (`internal/model/anomaly.go`) применяет **37 пороговых правил** на основе рекомендаций Brendan Gregg и производственных best practices.
+Движок обнаружения аномалий melisa (`internal/analysis/anomaly.go`) применяет **37 пороговых правил** на основе рекомендаций Brendan Gregg и производственных best practices.
 
 Правила с пометкой `(rate)` используют двухточечный сэмплинг — детектируют проблемы, происходящие *прямо сейчас*.
 
@@ -67,7 +67,7 @@
 
 | # | Метрика | Warning | Critical |
 |---|---------|---------|----------|
-| 34 | cpu_throttling | > 100 | > 1000 периодов |
+| 34 | cpu_throttling | > 10% периодов | > 50% периодов |
 | 35 | container_memory_usage | > 80% | > 95% |
 
 ### Система (1 правило)
@@ -84,7 +84,9 @@
 
 ### Legacy ID в каталоге MCP
 
-Каталог MCP `list_anomalies` включает 37 активных правил выше и три legacy ID, сохранённые для совместимости: `cpu_saturation`, `memory_saturation` и `disk_latency`. Текущий детектор не создаёт аномалии с этими legacy ID.
+Каталог MCP `list_anomalies` включает 37 активных правил выше и три legacy ID, сохранённые для совместимости: `cpu_saturation`, `memory_saturation` и `disk_latency`. Текущий детектор не создаёт аномалии с этими legacy ID. Каждая запись каталога содержит булево поле `legacy`; объяснения встроены рядом с каталогом правил анализа.
+
+Троттлинг контейнера вычисляется по двум `cpu.stat`: `nr_throttled / nr_periods` — процент throttled periods за окно, а throttled time сравнивается с квотой за то же окно. Накопленные с запуска контейнера счётчики не используются. Saturation диска — средняя очередь из `weighted_io_ms / sample_interval` относительно `nr_requests`, а не мгновенное число запросов в обработке. Saturation сети основано на rates drops/overflows/retransmits, а не TIME_WAIT. IRQ imbalance — настоящее max/min ratio для multi-queue NIC и активных NET_RX CPU с минимум 100 событиями на каждый сравниваемый CPU; single-queue и низкий трафик пропускаются.
 
 ## Шкала здоровья
 

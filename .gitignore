@@ -6,15 +6,15 @@ bin/
 
 # Test coverage
 coverage.out
+coverage.txt
 *.coverprofile
 
 # Build artifacts
 dist/
 demo.tape
 
-# Generated BPF artifacts (produced by `make generate`)
-internal/ebpf/bpf/*.o
-internal/ebpf/c/vmlinux.h
+# Local build caches; generated BPF bindings and objects are committed.
+.cache/
 
 # IDE
 .idea/
@@ -30,17 +30,5 @@ Thumbs.db
 # Go
 vendor/
 
-# AI tools
-.gemini/
-.claude/
-
-# Release automation artifacts
-docs/RELEASE_WORKFLOW.md
-TEST_RELEASE.md
-
-# Ad-hoc test scripts (not part of go test suite)
-scripts/test_mcp_*.sh
-scripts/test_null_fix.sh
-
-# Articles (local drafts)
-articles/
+# CPU profiles
+*.prof

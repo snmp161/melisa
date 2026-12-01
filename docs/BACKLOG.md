@@ -12,6 +12,51 @@ This file tracks the remaining Melisa tasks and their acceptance criteria.
 - Tasks 85–93 come from a coverage review on the same date, which compared every procfs/sysfs path and external command the collectors read against a map of Linux system diagnostics.
 - Tasks 94–99 come from a kernel-compatibility review on 2026-11-28 against commit `b4638fb`. The review host runs kernel 7.0; behavior on other kernels is marked *inferred* where it was not observed.
 - Task 18 (report Tier 1 read failures instead of zero values) was completed on 2026-11-30.
+- Task 28 (update vulnerable indirect modules) was completed on 2026-12-01.
+- Task 7 (pin GitHub Actions to full commit SHAs) was implemented on 2026-12-01; GitHub Actions runs remain externally unverified because no push or pull request was requested.
+- Task 36 (clean up workflow configuration) was implemented on 2026-12-01; GitHub Actions runs remain externally unverified because no push or pull request was requested.
+- Task 37 (configure golangci-lint explicitly) was implemented on 2026-12-01; GitHub Actions runs remain externally unverified because no push or pull request was requested.
+- Task 10 (report BCC tool failures instead of empty successful results) was completed on 2026-12-01.
+- Task 12 (apply the effective duration and validate profile and focus input) was completed on 2026-12-01.
+- Task 59 (test the CLI through Cobra commands) was completed on 2026-12-01.
+- Task 34 (provide one collection entry point for the CLI and MCP) was completed on 2026-12-01.
+- Task 21 (harden the MCP server) was completed on 2026-12-01.
+- Task 22 (make AI context and scoping claims accurate) was completed on 2026-12-01.
+- Task 15 (measure observer overhead and track child PIDs while they run) was completed on 2026-12-01.
+- Task 24 (cover collection paths with fixture-based tests) was completed on 2026-12-01.
+- Task 25 (harden the BCC subprocess environment and binary checks) was completed on 2026-12-01.
+- Task 26 (use iostat-compatible disk latency) was completed on 2026-12-01.
+- Task 17 (normalize USE saturation and fix scoring false positives) was completed on 2026-12-01.
+- Task 16 (make melisa diff compare JSON-loaded reports deterministically) was completed on 2026-12-01.
+- Task 95 (distinguish sources unavailable on this kernel from zero values) was completed on 2026-12-01.
+- Task 96 (handle kernel and driver format variations in collectors) was completed on 2026-12-01.
+- Task 100 (accept absolute --cgroup paths and match cgroups exactly) was completed on 2026-12-01.
+- Task 56 (reject non-finite numbers in parsed tool output and fuzz all parsers) was completed on 2026-12-01.
+- Task 57 (parse BCC tables with per-tool column specifications) was completed on 2026-12-01.
+- Task 58 (let --max-events raise the event limit) was completed on 2026-12-01.
+- Task 60 (route library logging through one logger that honors --quiet) was completed on 2026-12-01.
+- Task 61 (replace GenerateRecommendations with a rule table) was completed on 2026-12-01; priorities are now assigned after deterministic type/ID sorting.
+- Task 62 (remove duplicated helpers and boilerplate) was completed on 2026-12-01; procfs/PSI helpers, typed report lookup, one network constructor, and shared tabular result parsing replaced the listed duplicates.
+- Task 39 (split report types and analysis) was completed on 2026-12-01; internal/report keeps schema 1.1.0 and types, while internal/analysis contains USE, anomalies, health, recommendations, and AI prompts.
+- Task 40 (keep one source of truth for anomaly IDs and explanations) was completed on 2026-12-01; embedded Markdown now backs 37 active and three explicitly legacy catalog entries.
+- Task 66 (move text data out of Go code) was completed on 2026-12-01; AI text is embedded and golden-tested, registry argv is declarative, and only the two compound parsers retain custom closures.
+- Task 41 (consolidate BCC code into one package) was completed on 2026-12-01; internal/bcc owns registry, parsers, binary-name resolution, and the adapter, while executor is a generic secure process runner.
+- Task 42 (remove exported mutable package state) was completed on 2026-12-01; independent accessors cover binary paths, tool/profile/rule/program catalogs, MCP version is server-scoped, and full gochecknoglobals reports zero issues.
+- Task 30 (adopt bpf2go and pin BPF build inputs) was implemented and verified locally on 2026-12-01; both architectures regenerate identically with pinned Docker/LLVM/Go/vmlinux inputs, generated types/loaders are committed, and GitHub Actions remains externally unverified.
+- Task 63 (modernize Go idioms, identifier names, and constants) was completed on 2026-12-01; go fix and naming checks pass, category/severity/recommendation/collector constants are typed, and JSON tags are unchanged.
+- Task 64 (remove premature optimizations) was completed on 2026-12-01; buffer pooling, singleton thresholds, and manual event decoding were removed. Header normalization was retained after benchstat measured +32.7% time and +51.3% allocations when removed.
+- Task 69 (enforce package layering with depguard) was completed on 2026-12-01; rules cover all layers and restrict library logging and os/exec imports.
+- Task 71 (print a human-readable summary) was completed on 2026-12-01; collect --format text and melisa show render bounded, golden-tested summaries while JSON remains the default.
+- Task 72 (return automation-friendly exit codes) was completed on 2026-12-01; opt-in warning/critical/partial/error statuses, Nagios mapping, and report-before-exit are covered by unit and real CLI tests.
+- Task 78 (make readiness checks accurate and machine-readable) was completed on 2026-12-01; capabilities --json reports effective privileges, sysctls, BTF, BCC tools and native objects, and --require-tier is enforced after output.
+- Task 77 (protect the host during collection) was implemented and verified locally on 2026-12-01; cost classes, bounded startup, preflight, priority, abstract lock, and total budget are covered. Approved root benchmark runs remain unverified.
+- Task 79 (preview a collection with --dry-run) was completed on 2026-12-01; text and JSON plans include argv, cost classes, skips, and expected duration without starting processes or loading BPF.
+- Task 45 (clean up repository hygiene) was completed on 2026-12-01; command constructors are split by file, and personal ignore entries moved to .git/info/exclude.
+- Task 38 (check scripts, documentation links, and coverage in CI) was implemented and verified locally on 2026-12-01; pinned shellcheck, actionlint, zizmor, lychee, and coverage summary pass. GitHub Actions remains externally unverified.
+- Task 67 (report CRAP scores and dead code) was implemented and verified locally on 2026-12-01; standard-library CRAP and pinned deadcode reports appear in CI summaries, with the threshold policy in CONTRIBUTING.md. GitHub Actions remains externally unverified.
+- Task 27 (remove dead code and fix build metadata) was completed on 2026-12-01; show exports SVG flame graphs, deadcode reports no findings, and a GoReleaser snapshot prints its commit and date.
+- Task 68 (add mutation testing for logic packages) was implemented and verified locally on 2026-12-01; pinned gremlins runs analysis/BCC/diff, the nightly/advisory PR workflows publish summaries, and the full local run has zero lived, uncovered, or timed-out mutants in anomaly rules and health score. Other package survivors remain informational in the reports. GitHub Actions remains externally unverified.
+- Task 65 (audit misleading and prototype comments) was completed on 2026-12-01; production comment searches are clean, contradicting notes were corrected, and both BPF architectures regenerate reproducibly.
 - Tasks 100 and 101 come from the implementation of task 18 on 2026-11-30. Line references are against commit `8c8cf1d`.
 
 Tasks may be delivered in batches by stage (see *Direction for the next months*). Each task in a batch still needs focused verification, documentation updates where applicable, and a green full CI run before delivery.

@@ -1,35 +1,16 @@
 GOLANGCI_LINT_VERSION := v2.15.0
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: all build clean generate fmt-check tidy-check test test-integration test-validation vet lint vuln check
+.PHONY: all build clean generate fmt-check tidy-check test fuzz test-integration test-validation vet lint vuln check scripts-check links coverage crap deadcode mutation
 
 all: build
 
 build:
 	go build -o melisa ./cmd/melisa
 
-# Compile BPF programs into internal/ebpf/bpf/*.o for embedding via //go:embed.
-# Requires (on the host running this target):
-#   - clang, llvm        (apt: clang llvm)
-#   - bpftool            (apt: linux-tools-generic, then ln -s to /usr/local/bin)
-#   - libbpf headers     (apt: libbpf-dev)
-#   - kernel BTF         (/sys/kernel/btf/vmlinux — kernel built with CONFIG_DEBUG_INFO_BTF=y)
-#
-# The generated vmlinux.h is host-kernel specific but the resulting .o is CO-RE
-# (BPF Type Format-relocatable) and will run on any kernel with BTF support.
-# macOS/dev machines without these tools should skip `make generate` — the
-# build will then rely on the on-disk fallback in loader.go.
+# Regenerate committed amd64/arm64 bindings and embedded objects with pinned inputs.
 generate:
-	@command -v clang >/dev/null || { echo "ERROR: clang not found (install clang/llvm)"; exit 1; }
-	@command -v bpftool >/dev/null || { echo "ERROR: bpftool not found (install linux-tools-generic)"; exit 1; }
-	@test -f /sys/kernel/btf/vmlinux || { echo "ERROR: /sys/kernel/btf/vmlinux not present (kernel needs CONFIG_DEBUG_INFO_BTF=y)"; exit 1; }
-	mkdir -p internal/ebpf/bpf
-	bpftool btf dump file /sys/kernel/btf/vmlinux format c > internal/ebpf/c/vmlinux.h
-	clang -g -O2 -target bpf -D__TARGET_ARCH_x86 \
-		-I/usr/include/x86_64-linux-gnu \
-		-I internal/ebpf/c \
-		-c internal/ebpf/c/tcpretrans.bpf.c \
-		-o internal/ebpf/bpf/tcpretrans.o
+	bash scripts/ebpf/generate.sh
 
 fmt-check:
 	@unformatted="$$(gofmt -l cmd internal)"; \
@@ -45,17 +26,46 @@ tidy-check:
 test:
 	go test -race -count=1 -timeout 120s ./...
 
+fuzz:
+	for target in FuzzHistogramParsers FuzzTabularParsers FuzzStackParsers FuzzPerToolParsers; do \
+		go test -run=^$$target$$ -fuzz=$$target -fuzztime=3s ./internal/bcc || exit 1; \
+	done
+	for target in FuzzPSIParsers FuzzProcfsParsers FuzzScalarParsers FuzzSystemBlockParser; do \
+		go test -run=^$$target$$ -fuzz=$$target -fuzztime=3s ./internal/collector || exit 1; \
+	done
+
 vet:
 	go vet ./...
 
 lint:
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run --timeout=5m
+	GOLANGCI_LINT_VERSION="$(GOLANGCI_LINT_VERSION)" bash scripts/ci/golangci-lint.sh run --timeout=5m
 
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
-check: fmt-check tidy-check test vet lint vuln
+check: fmt-check tidy-check test vet lint vuln scripts-check
 	@echo "All checks passed."
+
+scripts-check:
+	bash scripts/ci/scripts-check.sh
+
+links:
+	bash scripts/ci/links.sh
+
+coverage:
+	go test -coverprofile=coverage.out ./...
+	go tool cover -func=coverage.out > coverage.txt
+	@cat coverage.txt
+
+crap:
+	go test -coverprofile=coverage.out ./...
+	go run ./scripts/crap coverage.out
+
+deadcode:
+	go run golang.org/x/tools/cmd/deadcode@v0.53.0 ./cmd/melisa
+
+mutation:
+	bash scripts/ci/mutation.sh
 
 test-integration:
 	bash tests/integration/docker_test.sh
@@ -65,5 +75,4 @@ test-validation:
 
 clean:
 	rm -f melisa
-	rm -f internal/ebpf/bpf/*.o
-	rm -f internal/ebpf/c/vmlinux.h
+	rm -rf .cache/bpf .cache/mutation

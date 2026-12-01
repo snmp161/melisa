@@ -93,8 +93,8 @@ Flags for 'collect':
   --output string         Output file path (default: stdout)
   --ai-prompt             Include AI analysis prompt in output
   --pids ints             Target specific PIDs
-  --cgroups strings       Target specific cgroup paths
-  --max-events int        Max events per collector (default: 1000)
+  --cgroup string         Target a relative or absolute v1/v2 cgroup path
+  --max-events int        Max events per collector (0 = 1000, maximum: 100000)
   --quiet                 Suppress progress output
   --json                  JSON output (default)
 

@@ -1,0 +1,20 @@
+Host prod-01 | kernel 6.8.0 | 8 CPUs | 32 GB | host
+Profile quick | duration 10s | schema 1.1.0 | health 55/100
+Resources:
+  cpu               critical util= 97.0% sat= 60.0% errors=2
+  memory            ok       util= 50.0% sat=  0.0% errors=0
+  disk              ok       util= 20.0% sat=  1.0% errors=0
+  network           warning  util= 60.0% sat= 20.0% errors=1
+Anomalies (2):
+  [critical] cpu/cpu_utilization: CPU saturated (value=97.0 threshold=95.0)
+  [warning ] network/tcp_retransmits: Retransmits (value=12.0 threshold=10.0)
+Collector issues:
+  PARTIAL tcpretrans (tier 2): BPF load failed
+  PARTIAL tcpretrans: output truncated
+Top processes:
+  pid=42 worker cpu=90.0% rss=128MiB
+Recommendations:
+  1. Investigate CPU saturation
+Next commands:
+  melisa collect --profile deep --focus cpu -o followup.json
+  melisa capabilities
