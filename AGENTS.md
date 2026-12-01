@@ -101,3 +101,11 @@ Verify that the output is valid JSON and inspect per-collector errors. Missing B
 - Do not commit binaries, `dist/`, diagnostic reports, credentials, or local tool configuration.
 - Releases are created from `v*` tags, not ordinary pushes to `main`. Keep `.goreleaser.yaml`, release workflows, `LICENSE`, and `NOTICE` consistent when changing release contents.
 - Keep this file, the Makefile, README, and CI workflows synchronized when commands, architecture, or development requirements change.
+
+### Semantic versioning and release recommendations
+
+- Follow Semantic Versioning (SemVer) for Melisa application releases: increment PATCH for backward-compatible bug and security fixes, MINOR for backward-compatible functionality, and MAJOR for incompatible changes to public behavior or interfaces. If a release combines several categories, choose the highest required bump.
+- Treat exported Go APIs, CLI commands, flags and exit codes, MCP tools, and the report format as public contracts. The application version and the JSON report schema version are independent.
+- When release-worthy changes have accumulated since the latest release, proactively tell the user in the delivery summary. Summarize the unreleased changes, explain why a release is appropriate, and recommend a PATCH, MINOR, or MAJOR bump with a concrete version suggestion. Do not use an arbitrary commit count as a release threshold, and do not require a release for internal-only changes with no user-facing impact.
+- The user alone decides whether and when to make a release and approves the final version number. Do not create release tags, GitHub Releases, or publish release artifacts without an explicit user request.
+- For Go module releases v2 or later, follow semantic import versioning and update the module path and imports accordingly. While the application is v0.x, treat it as pre-1.0, but still explicitly flag breaking changes and compatibility risks to the user.
