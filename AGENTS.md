@@ -35,7 +35,7 @@
 
 ## Go and Dependencies
 
-- The Go language version is pinned in `go.mod` (`1.27.0`); CI and release workflows pin the toolchain separately (`1.27.4`). Do not silently change either version.
+- The Go language version is pinned in `go.mod` (`1.27.0`); CI and release workflows pin the toolchain separately (`1.27.5`). Do not silently change either version.
 - Prefer the standard library and existing dependencies. Discuss a new direct dependency before adding it.
 - Release and cross-compilation builds use `CGO_ENABLED=0`. Do not impose that setting on race-enabled tests.
 - Match existing package conventions and favor simple, direct code over new frameworks or abstraction layers.
@@ -65,11 +65,11 @@
 For ordinary Go changes, run before delivery:
 
 ```bash
-GOTOOLCHAIN=go1.27.4 make check
+GOTOOLCHAIN=go1.27.5 make check
 make build
 ```
 
-Use Go 1.27.4 for the full check suite to match CI and include current standard-library security fixes. `make check` runs formatting, module tidiness, race-enabled tests, vet, pinned golangci-lint, govulncheck, and script/workflow checks. Use focused `go test` commands during iteration, but do not replace the final full check with them.
+Use Go 1.27.5 for the full check suite to match CI and include current standard-library security fixes. `make check` runs formatting, module tidiness, race-enabled tests, vet, pinned golangci-lint, govulncheck, and script/workflow checks. Use focused `go test` commands during iteration, but do not replace the final full check with them.
 
 `make mutation` is a separate pinned gremlins run over analysis, BCC, and diff logic. Its full mode requires zero lived, uncovered, or timed-out mutants in anomaly rules and health-score code; use `MUTATION_PACKAGES=analysis` for focused iteration. Reports stay under `.cache/mutation/` and are removed by `make clean`.
 

@@ -24,7 +24,7 @@ fetch_header() {
 fetch_header x86 x86_64/vmlinux_6.19.h 0b19715a3b9d5b3488fe6ade51c4d889d15a322f893ccd13ec030b8f59265df2
 fetch_header arm64 aarch64/vmlinux_6.19.h 600769a5eb243d0e4f81f1a4517281214eae8bf04d3f888b6951a3a954e34d88
 
-image=melisa-bpf-toolchain:clang18-go1.27.4
+image=melisa-bpf-toolchain:clang18-go1.27.5
 docker build --tag "$image" --file scripts/ebpf/Dockerfile scripts/ebpf
 mkdir -p .cache/bpf/gopath .cache/bpf/gocache .cache/bpf/gomodcache
 docker run --rm \
