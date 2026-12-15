@@ -4,7 +4,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     clang-18=1:18.1.3-1ubuntu1 \
     llvm-18=1:18.1.3-1ubuntu1 \
-    libbpf-dev=1:1.3.0-2build2 \
+    libbpf-dev=1:1.3.0-2ubuntu0.1 \
+    libbpf1=1:1.3.0-2ubuntu0.1 \
     ca-certificates \
     curl \
     xz-utils \
