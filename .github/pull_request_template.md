@@ -7,7 +7,7 @@
 <!-- Check what you ran and replace the examples when a narrower check is appropriate. -->
 
 - [ ] Focused tests covering the changed behavior passed.
-- [ ] `GOTOOLCHAIN=go1.27.4 make check` passed.
+- [ ] `GOTOOLCHAIN=go1.27.5 make check` passed.
 - [ ] `make build` passed.
 - [ ] For collection/report changes, the real CLI scenario was exercised and per-collector errors were inspected.
 

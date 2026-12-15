@@ -5,7 +5,7 @@ Contributions are welcome. Please open an issue before starting significant chan
 ## Development environment
 
 - Go 1.27.0 is the minimum language version declared in `go.mod`.
-- Use Go 1.27.4 for the complete check suite. This matches CI and includes current standard-library security fixes.
+- Use Go 1.27.5 for the complete check suite. This matches CI and includes current standard-library security fixes.
 - Ordinary unit tests and builds do not require root, BCC, eBPF support, Docker, or access to the host procfs/sysfs.
 - Native eBPF generation uses `make generate` with a non-privileged Docker toolchain; host clang, kernel BTF, and bpftool are not required. Generated amd64/arm64 Go bindings and objects are committed, so a clean checkout and `go install` retain native eBPF. After changing BPF inputs, run the generator twice and require an empty diff in `internal/ebpf/bpf`.
 
@@ -23,7 +23,7 @@ go test -race ./internal/mcp
 Before delivery, run the complete suite and build:
 
 ```bash
-GOTOOLCHAIN=go1.27.4 make check
+GOTOOLCHAIN=go1.27.5 make check
 make build
 ```
 

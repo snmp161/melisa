@@ -227,7 +227,7 @@ Only the final GoReleaser step needs write access.
   - `verify`, with `contents: read`: generate, `make check`, GoReleaser check, snapshot, artifact verification;
   - `release`, with `contents: write` and `needs: verify`.
 - Set `persist-credentials: false` on every checkout that does not push.
-- Keep the tag-only trigger, Go `1.27.4`, and GoReleaser `v2.20.2`. Coordinate with task 7 (SHA pinning) and task 33, which grants `id-token: write` to the publishing job only.
+- Keep the tag-only trigger, Go `1.27.5`, and GoReleaser `v2.20.2`. Coordinate with task 7 (SHA pinning) and task 33, which grants `id-token: write` to the publishing job only.
 
 **Done when:** only the publishing step can reach a write-scoped token, the CI release snapshot still passes, and a release from a test tag in a fork or disposable repository still publishes every artifact.
 
@@ -2112,7 +2112,7 @@ These tools were evaluated and are not adopted. The reasons are recorded so that
 ## Delivery notes
 
 - Keep changes scoped and use Conventional Commits.
-- Run `GOTOOLCHAIN=go1.27.4 make check` and `make build` for Go changes.
+- Run `GOTOOLCHAIN=go1.27.5 make check` and `make build` for Go changes.
 - For changes that affect collection or report generation, also run the real CLI as described in AGENTS.md and inspect per-collector errors.
 - Confirm findings marked *inferred from code* with a reproduction or a regression test as part of the fix.
 - Keep the structural refactors (tasks 34, 39, 41, 42) behavior-preserving and in separate commits from fixes. Schedule them so that they do not collide with Priority 1 changes to the same files.
